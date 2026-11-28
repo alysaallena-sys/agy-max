@@ -159,7 +159,7 @@ test('syncOutgoingPayload prunes deleted chips, reorders media to text order, an
   assert.deepEqual(Array.from(allDeleted.payload.media), [pdf]);
 });
 
-test('sendUserCascadeMessage injects invisible model image map covering current + earlier turns and stays silent on text-only turns', async () => {
+test('sendUserCascadeMessage preserves attachments and omits image history from plain text and image turns', async () => {
   let sentPayloads = [];
   const historySteps = [
     {
@@ -204,46 +204,32 @@ test('sendUserCascadeMessage injects invisible model image map covering current 
   const adapter = ctx.__agyNativeAdapter;
   adapter.setInlineImages(true);
 
-  // Turn 2 with [Image #3] (reordered / pruned)
-  const img3 = { mimeType: 'image/png', description: 'new_ui.png', payload: { case: 'inlineData', value: new Uint8Array([9, 8, 7]) } };
-  const imgDeleted = { mimeType: 'image/png', description: '[Image #4] deleted.png' };
-  await service.sendUserCascadeMessage({
-    cascadeId: 'conv-img',
-    items: [{ chunk: { case: 'text', value: '把 [Image #1] 改成 [Image #3] 这样' } }],
-    media: [imgDeleted, img3]
-  });
+  const img = { mimeType: 'image/png', description: 'new_ui.png', payload: { case: 'inlineData', value: new Uint8Array([9,8,7]) } };
+  const attachmentTurn = {cascadeId: 'conv-img', items: [{chunk:{case:'text',value:'Compare the attached image'}}], media:[img]};
+  await service.sendUserCascadeMessage(attachmentTurn);
+  assert.equal(sentPayloads[0], attachmentTurn);
+  assert.equal(sentPayloads[0].media[0], img);
+  assert.equal(sentPayloads[0].cascadeConfig, undefined);
 
-  assert.equal(sentPayloads.length, 1);
-  const sent = sentPayloads[0];
-  assert.equal(sent.media.length, 1);
-  assert.equal(sent.media[0].description, '[Image #3] new_ui.png');
-  const promptSec = sent.cascadeConfig.plannerConfig.promptSectionCustomizationConfig.appendPromptSections
-    .find(p => p.title === 'powertools_inline_images')?.content || '';
-  assert.ok(promptSec.includes('Uploaded image 1 = [Image #3] (new_ui.png)'));
-  assert.ok(promptSec.includes('[Image #1] = media_100_aaa.png, original: before.png'));
-  assert.ok(promptSec.includes('[Image #2] = media_101_bbb.png, original: ref.png'));
+  const plain = {cascadeId:'conv-img', items:[{chunk:{case:'text',value:'Next task'}}], media:[]};
+  await service.sendUserCascadeMessage(plain);
+  assert.equal(sentPayloads[1], plain);
+  assert.equal(sentPayloads[1].cascadeConfig, undefined);
 
-  // Turn 3 referencing ONLY earlier [Image #1] with no new uploads still keeps earlier-turn map
-  await service.sendUserCascadeMessage({
-    cascadeId: 'conv-img',
-    items: [{ chunk: { case: 'text', value: '再帮我看一下 [Image #1] 左上角' } }],
-    media: []
-  });
-  const refOnlyPrompt = sentPayloads[1].cascadeConfig.plannerConfig.promptSectionCustomizationConfig.appendPromptSections
-    .find(p => p.title === 'powertools_inline_images')?.content || '';
-  assert.ok(refOnlyPrompt.includes('[Image #1] = media_100_aaa.png'));
-  assert.equal(refOnlyPrompt.includes('Current turn uploaded images'), false);
+  const unrelated = {title:'host-rule',content:'keep'};
+  const stale = {title:'powertools_inline_images',content:'old-private-file.png'};
+  const cached = {plannerConfig:{promptSectionCustomizationConfig:{appendPromptSections:[unrelated,stale]}}};
+  for (const enabled of [true,false]) {
+    adapter.setInlineImages(enabled);
+    await service.sendUserCascadeMessage({...plain,cascadeConfig:cached});
+    const sent = sentPayloads.at(-1);
+    assert.deepEqual(sent.cascadeConfig.plannerConfig.promptSectionCustomizationConfig.appendPromptSections,[unrelated]);
+    assert.equal(cached.plannerConfig.promptSectionCustomizationConfig.appendPromptSections.length,2);
+    assert.equal(sent.items,plain.items);
+    assert.equal(sent.media,plain.media);
+  }
+  assert.doesNotMatch(JSON.stringify(sentPayloads), /before\.png|ref\.png|media_100_aaa|old-private-file/);
 
-  // Brand-new text-only conversation without any inline images gets zero prompt overhead
-  await service.sendUserCascadeMessage({
-    cascadeId: 'conv-plain',
-    items: [{ chunk: { case: 'text', value: '你好' } }],
-    media: []
-  });
-  const plainSent = sentPayloads[2];
-  const plainPrompt = plainSent.cascadeConfig?.plannerConfig?.promptSectionCustomizationConfig?.appendPromptSections
-    ?.find(p => p.title === 'powertools_inline_images');
-  assert.equal(plainPrompt, undefined);
 });
 
 test('inline image hooks wrap and cleanly restore native globals on dispose', () => {
@@ -725,7 +711,7 @@ test('sent message pipeline filters duplicate images, renders inline chips, and 
   assert.equal(lightboxProps, null);
 });
 
-test('multi-image paste on new chat keeps all images and exact current-turn mapping when clearInput + optimistic bubble run before send', () => {
+test('multi-image paste on a new chat preserves native attachments when the composer clears before send', async () => {
   const effects = [];
   let stateSlots = [];
   let refs = [];
@@ -817,24 +803,15 @@ test('multi-image paste on new chat keeps all images and exact current-turn mapp
     }
   }];
 
-  // 3) wrappedSend runs prepareOutgoingPayload
-  const out = ctx.__agyInlineImages.prepareOutgoingPayload({
-    cascadeId: 'new-conv-1',
-    items,
-    media: outgoingMedia
-  });
-
-  assert.equal(out.payload.media.length, 3);
-  assert.deepEqual(Array.from(out.payload.media, m => m.uri), [img1.uri, img2.uri, img3.uri]);
-  assert.deepEqual(Array.from(out.payload.media, m => m.description), [
-    '[Image #1] image.png',
-    '[Image #2] image.png',
-    '[Image #3] image.png'
-  ]);
-  assert.ok(out.promptSection.includes('Uploaded image 1 = [Image #1] (media_101_aaa.png, original: image.png)'));
-  assert.ok(out.promptSection.includes('Uploaded image 2 = [Image #2] (media_102_bbb.png, original: image.png)'));
-  assert.ok(out.promptSection.includes('Uploaded image 3 = [Image #3] (media_103_ccc.png, original: image.png)'));
-  assert.equal(out.promptSection.includes('Earlier turns in this conversation:'), false);
+  const service = { forkConversation() {}, async sendUserCascadeMessage(payload) { return payload; } };
+  const source = { '__reactFiber$fixture': { tag:10, type:{}, memoizedProps:{value:service}, return:null } };
+  ctx.__agyNativeAdapter.ensureRequestHook(source);
+  const payload = {cascadeId:'new-conv-1',items,media:outgoingMedia};
+  const sent = await service.sendUserCascadeMessage(payload);
+  assert.equal(sent,payload);
+  assert.deepEqual(sent.media,[img1,img2,img3]);
+  assert.deepEqual(sent.media.map(media => media.description), ['image.png','image.png','image.png']);
+  assert.equal(sent.cascadeConfig,undefined);
 });
 
 test('inserting a chip at the front immediately reorders selectedMedia to dialog order and Undo clears stale deleted uri', async () => {

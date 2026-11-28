@@ -8,15 +8,14 @@ const [major,minor]=process.versions.node.split('.').map(Number);
 try{
   if(major<22||major===22&&minor<13)throw Error('需要 Node.js 22.13 或更高版本');
   const args=parseLifecycleArgs(process.argv.slice(2));
-  if(args.help)console.log('Usage: install [--home <directory>] [--skip-agy-fast] [--dry-run] [--json] [--help]');
+  if(args.help)console.log('Usage: install [--home <directory>] [--dry-run] [--json] [--help]');
   else{
-    const options={source:resolve(dirname(fileURLToPath(import.meta.url)),'..'),home:args.home,skipAgyFast:args['skip-agy-fast']};
+    const options={source:resolve(dirname(fileURLToPath(import.meta.url)),'..'),home:args.home};
     const result=args['dry-run']?planLifecycle(options):await installPlugin(options);
     if(args.json)console.log(JSON.stringify(result));
     else if(result.dryRun)console.log(JSON.stringify(result,null,2));
     else{
     console.log(`已安装 Antigravity Max ${result.version}`);
-    if(result.migratedLegacy)console.log('已自动停用旧版 agy-powertools 并无损继承原有设置与账号配置。');
     console.log('请重新打开 Antigravity，安装过程中没有关闭客户端。');
     if(process.platform==='darwin'&&result.macLauncherApp){
       console.log(`macOS 提示：已生成启动器 ${result.macLauncherApp}${result.macLauncherIconConfigured?'（已自动配置原版图标）':''}。`);

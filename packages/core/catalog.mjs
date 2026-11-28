@@ -57,7 +57,7 @@ export const MODULE_CATALOG = Object.freeze([
       'auxFileTree', 'gitStatusPill', 'fileContextMenu', 'externalEditor',
       'sessionSearch', 'sessionSearchShortcut', 'sidebarProjectPin',
       'sidebarProjectLimit', 'sidebarFocusBell', 'priorityWindow',
-      'priorityMaxItems', 'priorityVisibleRows', 'taskbarBadge', 'agyFast'
+      'priorityMaxItems', 'priorityVisibleRows', 'taskbarBadge'
     ]),
     clientHelpers: Object.freeze([]),
     clientScripts: Object.freeze(['aux-file-tree.js'])
@@ -67,13 +67,13 @@ export const MODULE_CATALOG = Object.freeze([
     order: 40,
     defaultInstalled: true,
     category: 'core-pack',
-    displayName: Object.freeze({ 'zh-CN': '多语言与市场汉化', 'zh-TW': '多語言與市場漢化', en: 'Localization & Marketplace i18n' }),
+    displayName: Object.freeze({ 'zh-CN': '本地界面翻译', 'zh-TW': '本機介面翻譯', en: 'Offline UI localization' }),
     description: Object.freeze({
-      'zh-CN': '客户端常用原生菜单简繁英日粤本地化、Swarm 面板汉化与插件市场英文描述自动翻译。',
-      'zh-TW': '客戶端常用原生選單簡繁英日粵本地化、Swarm 面板漢化與外掛市場英文描述自動翻譯。',
-      en: 'Multilingual UI localization, Swarm board translation, and automatic Marketplace catalog translation.'
+      'zh-CN': '客户端常用原生菜单简繁英日粤本地化及 Swarm 面板本地词典。',
+      'zh-TW': '客戶端常用原生選單簡繁英日粵本地化及 Swarm 面板本機詞典。',
+      en: 'Local dictionaries for the workbench and Swarm board.'
     }),
-    settingsKeys: Object.freeze(['language', 'marketplaceTranslate']),
+    settingsKeys: Object.freeze(['language']),
     clientHelpers: Object.freeze(['zh-tw.mjs']),
     clientScripts: Object.freeze(['native-i18n.js'])
   }),

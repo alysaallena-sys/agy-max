@@ -11,9 +11,7 @@ import {
   isKnownModuleId
 } from './catalog.mjs';
 import {
-  collectModuleBundle,
   decodeModuleBundle,
-  moduleReleaseName,
   moduleSeedName,
   sha256Hex,
   writeModuleBundle
@@ -84,44 +82,8 @@ function hasNonEmptyArrayInJson(filePath, key) {
   return Array.isArray(value) ? value.length > 0 : Boolean(value && typeof value === 'object' && Object.keys(value).length > 0);
 }
 
-async function downloadVerifiedBundle(id, version, githubUrl, fetcher) {
-  if (!githubUrl || typeof fetcher !== 'function') return null;
-  let parsedRepo;
-  try { parsedRepo = new URL(githubUrl); } catch { return null; }
-  if (parsedRepo.protocol !== 'https:' || parsedRepo.hostname !== 'github.com') return null;
-  const repoPath = parsedRepo.pathname.replace(/^\/+|\/+$/g, '').replace(/\.git$/i, '');
-  if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repoPath)) return null;
-
-  const assetName = moduleReleaseName(id, version);
-  const baseUrl = `https://github.com/${repoPath}/releases/download/v${version}`;
-  const sumRes = await fetcher(`${baseUrl}/${assetName}.sha256`, { signal: AbortSignal.timeout(6000), redirect: 'follow' });
-  if (!sumRes?.ok) throw new Error(`HTTP ${sumRes?.status || 0}`);
-  const sumText = (await sumRes.text()).trim();
-  const match = sumText.match(/^([a-f0-9]{64})\s+\*?([^\r\n]+)$/i);
-  if (!match || match[2].trim() !== assetName) throw new Error('模块远程校验清单无效');
-  const expectedSha = match[1].toLowerCase();
-
-  const bundleRes = await fetcher(`${baseUrl}/${assetName}`, { signal: AbortSignal.timeout(12000), redirect: 'follow' });
-  if (!bundleRes?.ok) throw new Error(`HTTP ${bundleRes?.status || 0}`);
-  if (bundleRes.url) {
-    const finalHost = new URL(bundleRes.url).hostname.toLowerCase();
-    if (finalHost !== 'github.com' && !finalHost.endsWith('.githubusercontent.com')) {
-      throw new Error('模块下载重定向域名不受信任');
-    }
-  }
-  const MAX_MODULE_BYTES = 16 * 1024 * 1024;
-  if (Number(bundleRes.headers?.get?.('content-length') || 0) > MAX_MODULE_BYTES) throw new Error('模块下载包过大');
-  const buf = Buffer.from(await bundleRes.arrayBuffer());
-  if (buf.length > MAX_MODULE_BYTES) throw new Error('模块下载包过大');
-  if (sha256Hex(buf) !== expectedSha) throw new Error('模块下载包 SHA-256 校验失败');
-  return decodeModuleBundle(buf, { expectedId: id, expectedVersion: version });
-}
-
 export function isSshModuleInstalled({ home = homedir() } = {}) {
   const root = join(resolve(home), '.gemini');
-  const devManifest = join(root, 'config', 'plugins', 'agy-ssh-remote', 'module.json');
-  const hostCfg = readJsonSafe(join(root, 'config', 'config.json'), {});
-  if (existsSync(devManifest) && hostCfg?.plugins?.['agy-ssh-remote']?.enabled !== false) return true;
   const manifestPath = join(root, 'antigravity', 'plugin_data', 'agy-max', 'modules-manifest.json');
   const manifest = readJsonSafe(manifestPath, null);
   if (!manifest || !Array.isArray(manifest.installed)) {
@@ -168,9 +130,7 @@ export function createModuleRegistry({
   dataDir = join(resolve(home), '.gemini', 'antigravity', 'plugin_data', 'agy-max'),
   settingsStore = null,
   defaultSettings = {},
-  version = '1.4.2',
-  githubUrl = '',
-  fetcher = globalThis.fetch,
+  version = readJsonSafe(new URL('../../package.json', import.meta.url))?.version,
   syncIntegrations = false,
   onModulesChanged = null,
   vaults = null
@@ -181,62 +141,55 @@ export function createModuleRegistry({
   const modulesRoot = join(resolvedDataDir, 'modules');
   const moduleDataRoot = join(resolvedDataDir, 'module_data');
   const manifestPath = join(resolvedDataDir, 'modules-manifest.json');
-  const pluginsParentDir = join(resolvedHome, '.gemini', 'config', 'plugins');
-  const hostConfigPath = join(resolvedHome, '.gemini', 'config', 'config.json');
-
-  function loadBundleFromSeedOrPackage(id) {
+  const seedCache = new Map();
+  function readSeed(id) {
     const seedPath = join(resolvedPluginRoot, 'vendor', 'seeds', moduleSeedName(id));
-    if (existsSync(seedPath)) {
-      const st = lstatSync(seedPath);
-      if (!st.isSymbolicLink() && st.isFile()) {
-        return decodeModuleBundle(readFileSync(seedPath), { expectedId: id });
+    const stat = lstatSync(seedPath, { throwIfNoEntry: false, bigint: true });
+    if (!stat?.isFile()) throw new Error(`缺少本地模块包: ${id}`);
+    const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.ctimeNs}:${stat.mtimeNs}`;
+    const cached = seedCache.get(id);
+    if (cached?.stamp === stamp) return cached;
+    const bytes = readFileSync(seedPath);
+    const seed = {
+      stamp, digest: sha256Hex(bytes),
+      bundle: decodeModuleBundle(bytes, { expectedId: id, expectedVersion: version })
+    };
+    seedCache.set(id, seed);
+    return seed;
+  }
+
+  function matchesBundle(dir, bundle) {
+    if (!lstatSync(dir, { throwIfNoEntry: false })?.isDirectory()) return false;
+    const expected = new Map(bundle.files.map(file => [file.path, file.sha256]));
+    function checkFiles(relativeDir) {
+      for (const entry of readdirSync(join(dir, relativeDir), { withFileTypes: true })) {
+        const path = relativeDir ? `${relativeDir}/${entry.name}` : entry.name;
+        if (path === '.agy-module-receipt.json' && entry.isFile()) continue;
+        if (entry.isDirectory()) {
+          if (!checkFiles(path)) return false;
+        } else {
+          const hash = expected.get(path);
+          if (!entry.isFile() || !hash || sha256Hex(readFileSync(join(dir, path))) !== hash) return false;
+          expected.delete(path);
+        }
       }
+      return true;
     }
-    const pkgDir = join(resolvedPluginRoot, 'packages', id);
-    if (existsSync(join(pkgDir, 'module.json'))) {
-      return collectModuleBundle(pkgDir, version);
-    }
-    throw new Error(`未找到模块 ${id} 的本地种子或源码包`);
+    return checkFiles('') && expected.size === 0;
   }
 
-  function seedDigest(id) {
-    const seedPath = join(resolvedPluginRoot, 'vendor', 'seeds', moduleSeedName(id));
-    try {
-      const st = lstatSync(seedPath, { throwIfNoEntry: false });
-      if (st && !st.isSymbolicLink() && st.isFile()) return sha256Hex(readFileSync(seedPath));
-    } catch {}
-    return '';
-  }
-
-  function extractBundleAtomically(id, bundle, sourceSeedSha = '') {
+  function extractBundleAtomically(id, { bundle, digest }) {
     mkdirSync(modulesRoot, { recursive: true });
     const targetDir = assertSafeChild(modulesRoot, join(modulesRoot, id));
     const stageDir = assertSafeChild(modulesRoot, join(modulesRoot, `.stage-${id}-${randomUUID().slice(0, 8)}`));
     try {
       const receipt = writeModuleBundle(bundle, stageDir);
-      if (sourceSeedSha) {
-        writeAtomicJson(join(stageDir, '.agy-module-receipt.json'), { ...receipt, seedSha256: sourceSeedSha });
-      }
+      writeAtomicJson(join(stageDir, '.agy-module-receipt.json'), { ...receipt, seedSha256: digest });
       rmSync(targetDir, { recursive: true, force: true });
       renameSync(stageDir, targetDir);
-      return receipt;
+      verifiedSeeds.set(id, digest);
     } finally {
       if (existsSync(stageDir)) rmSync(stageDir, { recursive: true, force: true });
-    }
-  }
-
-  function resolveDevLocalDir(id) {
-    const candidate = join(pluginsParentDir, `agy-${id}`);
-    try {
-      const st = lstatSync(candidate, { throwIfNoEntry: false });
-      if (!st || st.isSymbolicLink() || !st.isDirectory()) return '';
-      const modJson = readJsonSafe(join(candidate, 'module.json'), null);
-      if (modJson?.id !== id) return '';
-      const hostCfg = readJsonSafe(hostConfigPath, {});
-      if (hostCfg?.plugins?.[`agy-${id}`]?.enabled === false) return '';
-      return candidate;
-    } catch {
-      return '';
     }
   }
 
@@ -264,6 +217,27 @@ export function createModuleRegistry({
   }
 
   let initializingManifest = null;
+  const unavailableSeeds = new Set();
+  const verifiedSeeds = new Map();
+
+  function refreshStoredModule(id, verifyFiles = false) {
+    try {
+      const seed = readSeed(id);
+      const { digest, bundle } = seed;
+      const dir = join(modulesRoot, id);
+      const receipt = readJsonSafe(join(dir, '.agy-module-receipt.json'));
+      if (receipt?.seedSha256 !== digest || receipt.version !== version || receipt.onlineInstalled) {
+        extractBundleAtomically(id, seed);
+      } else if (verifyFiles || verifiedSeeds.get(id) !== digest) {
+        if (!matchesBundle(dir, bundle)) extractBundleAtomically(id, seed);
+        verifiedSeeds.set(id, digest);
+      }
+      unavailableSeeds.delete(id);
+    } catch {
+      unavailableSeeds.add(id);
+      verifiedSeeds.delete(id);
+    }
+  }
 
   function syncIntegrationsIfNeeded(manifest) {
     if (!syncIntegrations || !manifest) return;
@@ -289,16 +263,6 @@ export function createModuleRegistry({
         })
         : [];
       const initialInstalled = [...new Set([...DEFAULT_MODULE_IDS, ...legacyExtra])];
-      for (const id of initialInstalled) {
-        const modDir = join(modulesRoot, id);
-        const curSeedSha = seedDigest(id);
-        const curReceipt = readJsonSafe(join(modDir, '.agy-module-receipt.json'), null);
-        if (!existsSync(join(modDir, 'module.json')) || (curSeedSha && curReceipt?.seedSha256 && curReceipt.seedSha256 !== curSeedSha)) {
-          try {
-            extractBundleAtomically(id, loadBundleFromSeedOrPackage(id), curSeedSha);
-          } catch {}
-        }
-      }
       manifest = {
         format: 1,
         initializedVersion: version,
@@ -307,24 +271,9 @@ export function createModuleRegistry({
         explicitlyUninstalled: []
       };
       saveManifest(manifest);
-    } else {
-      // Heal missing or outdated seed-backed module directories on version upgrade
-      for (const id of manifest.installed) {
-        const modDir = join(modulesRoot, id);
-        const curSeedSha = seedDigest(id);
-        const curReceipt = readJsonSafe(join(modDir, '.agy-module-receipt.json'), null);
-        // Online installs carry no seed hash, so refresh them from the bundled seed once the core version moves on.
-        const needsRefresh = !existsSync(join(modDir, 'module.json'))
-          || (curReceipt?.onlineInstalled
-            ? curReceipt.version !== version
-            : Boolean(curSeedSha && curReceipt?.seedSha256 !== curSeedSha));
-        if (needsRefresh) {
-          try {
-            extractBundleAtomically(id, loadBundleFromSeedOrPackage(id), curSeedSha);
-          } catch {}
-        }
-      }
     }
+    // Refresh previously downloaded modules from this distribution, including same-version migrations.
+    for (const id of manifest.installed) refreshStoredModule(id);
     initializingManifest = manifest;
     try {
       syncIntegrationsIfNeeded(manifest);
@@ -337,20 +286,8 @@ export function createModuleRegistry({
   function resolveModuleState(id, manifest = ensureInitialized()) {
     const meta = MODULE_BY_ID.get(id);
     if (!meta) return null;
-    const devDir = resolveDevLocalDir(id);
-    if (devDir) {
-      return {
-        ...meta,
-        installed: true,
-        active: true,
-        source: 'dev-local',
-        dir: devDir,
-        bytes: directoryByteSize(devDir),
-        hasSavedData: hasSavedModuleData(id)
-      };
-    }
     const storeDir = join(modulesRoot, id);
-    const inManifest = manifest.installed.includes(id) && existsSync(join(storeDir, 'module.json'));
+    const inManifest = manifest.installed.includes(id) && !unavailableSeeds.has(id) && existsSync(join(storeDir, 'module.json'));
     const receipt = inManifest ? readJsonSafe(join(storeDir, '.agy-module-receipt.json'), null) : null;
     return {
       ...meta,
@@ -391,7 +328,7 @@ export function createModuleRegistry({
         installed: st.installed,
         active: st.active,
         source: st.source,
-        localPath: st.source === 'dev-local' ? st.dir : '',
+        localPath: '',
         installedVersion: st.installedVersion || '',
         bytes: st.bytes,
         hasSavedData: st.hasSavedData
@@ -411,34 +348,16 @@ export function createModuleRegistry({
 
   function moduleDir(id) {
     if (!isKnownModuleId(id)) return '';
-    return resolveModuleState(id)?.dir || '';
+    const manifest = ensureInitialized();
+    if (!manifest.installed.includes(id)) return '';
+    refreshStoredModule(id, true);
+    return resolveModuleState(id, manifest)?.dir || '';
   }
 
-  async function installModule(id, { preferSeed = false } = {}) {
+  async function installModule(id) {
     if (!isKnownModuleId(id)) throw new Error(`未知的模块标识: ${id}`);
     const manifest = ensureInitialized();
-    const current = resolveModuleState(id, manifest);
-    if (current.source === 'dev-local') {
-      return { ok: true, id, delivery: 'dev-local', modules: listModules() };
-    }
-    let bundle = null;
-    let delivery = 'seed';
-    if (!preferSeed && githubUrl) {
-      try {
-        bundle = await downloadVerifiedBundle(id, version, githubUrl, fetcher);
-        if (bundle) delivery = 'online';
-      } catch {
-        bundle = null;
-      }
-    }
-    if (!bundle) {
-      bundle = loadBundleFromSeedOrPackage(id);
-      delivery = 'seed';
-    }
-    const extractedReceipt = extractBundleAtomically(id, bundle, delivery === 'seed' ? seedDigest(id) : '');
-    if (delivery === 'online') {
-      writeAtomicJson(join(modulesRoot, id, '.agy-module-receipt.json'), { ...extractedReceipt, onlineInstalled: true });
-    }
+    extractBundleAtomically(id, readSeed(id));
 
     // Restore previously saved module settings snapshot if available
     const snapPath = join(moduleDataRoot, id, 'settings.snapshot.json');
@@ -453,7 +372,6 @@ export function createModuleRegistry({
       if (Object.keys(cleanPatch).length) settingsStore.set(cleanPatch);
     }
 
-    // Re-read: another install/uninstall may have saved the manifest while this one was downloading.
     const latest = readManifest() || manifest;
     const nextInstalled = [...new Set([...latest.installed, id])];
     const nextUninstalled = latest.explicitlyUninstalled.filter(x => x !== id);
@@ -461,7 +379,7 @@ export function createModuleRegistry({
     saveManifest(nextManifest);
     syncIntegrationsIfNeeded(nextManifest);
     if (typeof onModulesChanged === 'function') await onModulesChanged({ action: 'install', id, activeIds: activeIds() });
-    return { ok: true, id, delivery, modules: listModules() };
+    return { ok: true, id, delivery: 'seed', modules: listModules() };
   }
 
   // Saved account and SSH secrets live in the OS keychain, keyed by ids that only the files deleted on purge remember.
@@ -486,10 +404,6 @@ export function createModuleRegistry({
   async function uninstallModule(id, { purgeData = false } = {}) {
     if (!isKnownModuleId(id)) throw new Error(`未知的模块标识: ${id}`);
     const manifest = ensureInitialized();
-    const current = resolveModuleState(id, manifest);
-    if (current.source === 'dev-local') {
-      throw new Error(`该模块当前以本地开发目录挂载 (${current.dir})，请移出或禁用对应目录后再卸载`);
-    }
     const meta = MODULE_BY_ID.get(id);
     const modDataDir = assertSafeChild(moduleDataRoot, join(moduleDataRoot, id));
 
@@ -538,6 +452,7 @@ export function createModuleRegistry({
     activeIds,
     isActive,
     moduleDir,
+    moduleRevision: id => verifiedSeeds.get(id) || '',
     resolveModuleState,
     installModule,
     uninstallModule

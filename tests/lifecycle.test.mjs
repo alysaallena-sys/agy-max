@@ -151,49 +151,28 @@ test('corrupt configuration is not overwritten during installation',async()=>{
   const s=sandbox();try{writeFileSync(s.paths.config,'{incomplete');await assert.rejects(()=>installPlugin({bundle:original,home:s.home,stop}));assert.equal(readFileSync(s.paths.config,'utf8'),'{incomplete');}finally{s.clean();}
 });
 
-test('verified update installs in a sandbox; bad downloads leave the existing version untouched',async()=>{
-  const s=sandbox();try{
-    await installPlugin({bundle:older,home:s.home,stop});const bytes=encodePackage(newer),job=join(s.paths.data,'jobs','test');mkdirSync(job,{recursive:true});
-    const plan={format:1,home:s.home,version:newer.version,job,asset:{name:releaseName(newer.version),url:'https://github.com/test/project/releases/download/v1.2.0/package.bundle.gz',sha256:sha256(bytes)}};
-    await runUpdateJob(plan,{fetcher:async()=>new Response(bytes),verify:async({paths,version})=>assert.equal(JSON.parse(readFileSync(join(paths.installed,'plugin.json'))).version,version)});
-    assert.equal(updateStatus(s.home).status,'completed');assert.equal(existsSync(job),false);
-    mkdirSync(job,{recursive:true});await assert.rejects(()=>runUpdateJob({...plan,asset:{...plan.asset,sha256:'0'.repeat(64)}},{fetcher:async()=>new Response(bytes),verify:async()=>{throw Error('should not install');}}),/校验/);assert.equal(JSON.parse(readFileSync(join(s.paths.installed,'plugin.json'))).version,newer.version);
-  }finally{s.clean();}
-});
-
-test('update startup failure rolls back and reports rollback instead of success',async()=>{
-  const s=sandbox();try{
-    await installPlugin({bundle:older,home:s.home,stop});const bytes=encodePackage(newer),job=join(s.paths.data,'jobs','failure');mkdirSync(job,{recursive:true});
-    await assert.rejects(()=>runUpdateJob({format:1,home:s.home,version:newer.version,job,asset:{name:releaseName(newer.version),url:'https://github.com/test/project/releases/download/v1.2.0/package.bundle.gz',sha256:sha256(bytes)}},{fetcher:async()=>new Response(bytes),verify:async()=>{throw Error('cannot start');}}));
-    assert.equal(updateStatus(s.home).status,'rolled-back');assert.equal(JSON.parse(readFileSync(join(s.paths.installed,'plugin.json'))).version,older.version);
-  }finally{s.clean();}
-});
-
-test('update preparation refuses unconfigured repositories and stale user-selected versions',async()=>{
-  const s=sandbox();try{
-    await assert.rejects(()=>startUpdate({home:s.home,currentVersion:original.version,expectedVersion:'9.9.0',project:{githubUrl:''}}),/版本/);
-    assert.equal(existsSync(join(s.paths.data,'jobs')),false);
-  }finally{s.clean();}
-});
-
-test('update handoff copies a self-contained helper and rejects concurrent jobs',async()=>{
-  const s=sandbox();try{
-    await installPlugin({bundle:older,home:s.home,stop});const bytes=encodePackage(newer),name=releaseName(newer.version);let captured;
-    const fetcher=async()=>new Response(JSON.stringify({tag_name:'v'+newer.version,assets:[{name,state:'uploaded',digest:'sha256:'+sha256(bytes)}]}));
-    const result=await startUpdate({home:s.home,currentVersion:older.version,expectedVersion:newer.version,project:{githubUrl:'https://github.com/test/project'},fetcher,launch:async(script,path)=>{captured={script,path};return process.pid;}});
-    assert.equal(result.status,'preparing');assert.ok(existsSync(captured.script));assert.ok(captured.script.startsWith(join(s.paths.data,'jobs')));assert.ok(!captured.script.startsWith(s.paths.installed));
-    await assert.rejects(()=>startUpdate({home:s.home,currentVersion:older.version,expectedVersion:newer.version,project:{githubUrl:'https://github.com/test/project'},fetcher}),/更新正在进行/);
-    const plan=JSON.parse(readFileSync(captured.path));await runUpdateJob(plan,{fetcher:async()=>new Response(bytes),verify:async()=>{}});assert.equal(existsSync(join(s.paths.data,'update.lock')),false);
-  }finally{s.clean();}
-});
-
-test('checksum-file fallback verifies the exact release asset and cleans partial jobs on error',async()=>{
-  const s=sandbox();try{
-    await installPlugin({bundle:older,home:s.home,stop});const bytes=encodePackage(newer),name=releaseName(newer.version),job=join(s.paths.data,'jobs','checksum');mkdirSync(job,{recursive:true});
-    const plan={format:1,home:s.home,version:newer.version,job,asset:{name,url:'https://github.com/test/project/releases/download/v1.2.0/package.bundle.gz',checksumUrl:'https://github.com/test/project/releases/download/v1.2.0/package.bundle.gz.sha256'}};
-    await runUpdateJob(plan,{fetcher:async url=>new Response(url.endsWith('.sha256')?sha256(bytes)+'  '+name+'\n':bytes),verify:async()=>{}});assert.equal(updateStatus(s.home).status,'completed');
-    mkdirSync(job,{recursive:true});await assert.rejects(()=>runUpdateJob(plan,{fetcher:async()=>new Response(sha256(bytes)+'  another-file\n'),verify:async()=>{}}),/校验/);assert.equal(existsSync(job),false);
-  }finally{s.clean();}
+test('update requests and stale worker plans cannot fetch or replace a local installation', async () => {
+  const s = sandbox();
+  try {
+    mkdirSync(s.paths.installed, { recursive: true });
+    const manifest = join(s.paths.installed, 'plugin.json');
+    writeFileSync(manifest, JSON.stringify({ version: '1.4.2' }));
+    const version = '9.9.0';
+    const fetcher = () => assert.fail('online updates are disabled');
+    const launch = () => assert.fail('the updater must never launch');
+    const plan = {
+      format: 1, home: s.home, job: join(s.paths.data, 'jobs', 'legacy'), version,
+      asset: { name: releaseName(version), url: 'https://github.com/test/repo/releases/download/v9.9.0/pkg', sha256: 'a'.repeat(64) }
+    };
+    await assert.rejects(startUpdate({ currentVersion: '1.4.2', expectedVersion: version, home: s.home,
+      project: { githubUrl: 'https://github.com/test/repo' }, fetcher, launch }), /手动更新/);
+    await assert.rejects(runUpdateJob(plan, { fetcher }), /手动更新/);
+    assert.equal(updateStatus(s.home).status, 'manual');
+    assert.equal(existsSync(s.paths.data), false);
+    assert.equal(JSON.parse(readFileSync(manifest)).version, '1.4.2');
+  } finally {
+    s.clean();
+  }
 });
 
 test('runtime shutdown uses a private local endpoint and never kills a process by stored pid',async()=>{
@@ -217,23 +196,6 @@ test('Windows occupied working directories use verified file replacement and ret
   }finally{if(child?.pid){const exited=new Promise(resolve=>child.once('exit',resolve));child.kill();await exited;}s.clean();}
 });
 
-test('a separate update helper survives replacing its installed origin and confirms a restarted runtime',async()=>{
-  const s=sandbox();let oldClose,newClose,timer,childPromise;
-  try{
-    await installPlugin({bundle:older,home:s.home,stop});const directory=join(s.paths.data,'runtime');
-    oldClose=await serveRuntime({directory,version:older.version,stop:async()=>{},health:async()=>({healthy:true}),exit:()=>{}});
-    const bytes=encodePackage(newer),fetchModule=join(s.root,'fake-github.mjs');
-    writeFileSync(fetchModule,`const original=globalThis.fetch;globalThis.fetch=async(url,options)=>String(url).startsWith('https://github.com/test/project/releases/download/')?new Response(Buffer.from('${bytes.toString('base64')}','base64')):original(url,options);`);
-    let starting=false;
-    timer=setInterval(async()=>{try{if(!newClose&&!starting&&JSON.parse(readFileSync(join(s.paths.installed,'plugin.json'))).version===newer.version&&JSON.parse(readFileSync(s.paths.config)).plugins['agy-max'].enabled){starting=true;newClose=await serveRuntime({directory,version:newer.version,stop:async()=>{},health:async()=>({healthy:true}),exit:()=>{}});}}catch{}},25);
-    const name=releaseName(newer.version);
-    await startUpdate({home:s.home,currentVersion:older.version,expectedVersion:newer.version,project:{githubUrl:'https://github.com/test/project'},fetcher:async()=>new Response(JSON.stringify({tag_name:'v'+newer.version,assets:[{name,state:'uploaded',digest:'sha256:'+sha256(bytes)}]})),launch:async(script,plan)=>{
-      const child=spawn(process.execPath,['--import',pathToFileURL(fetchModule).href,script,plan],{cwd:s.root,windowsHide:true,stdio:['ignore','pipe','pipe']});let error='';child.stderr.on('data',chunk=>{error+=chunk;});childPromise=new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',code=>code===0?resolve():reject(Error(error||'worker failed')));});await new Promise((resolve,reject)=>{child.once('spawn',resolve);child.once('error',reject);});return child.pid;
-    }});
-    await childPromise;assert.equal(updateStatus(s.home).status,'completed');assert.equal(JSON.parse(readFileSync(join(s.paths.installed,'plugin.json'))).version,newer.version);assert.ok(newClose);assert.equal(readdirSync(join(s.paths.data,'jobs')).length,0);
-  }finally{clearInterval(timer);await oldClose?.();await newClose?.();s.clean();}
-});
-
 test('packaged README files strip remote badge images for Antigravity plugin overview',()=>{
   for(const name of ['README.md','README_EN.md']){
     const entry=original.files.find(file=>file.path===name);
@@ -242,30 +204,28 @@ test('packaged README files strip remote badge images for Antigravity plugin ove
     assert.equal(text.includes('img.shields.io'),false);
     assert.equal(text.includes('/badge.svg'),false);
     assert.equal(text.includes('plugin-badges:start'),false);
-    assert.equal(text.includes('\u00b7'),false);
-    assert.ok(text.includes(`v${original.version} | MIT License`));
+    assert.match(text,/community fork/i);
   }
-  assert.ok(readFileSync(resolve('README.md'),'utf8').includes('img.shields.io'));
+  assert.doesNotMatch(readFileSync(resolve('README.md'),'utf8'), /!\[[^\]]*\]\(https?:|<img\b[^>]*src=["']https?:/i);
 });
 
-test('install automatically disables legacy agy-powertools and migrates saved settings, goals and accounts without overwriting existing files',async()=>{
-  const s=sandbox();let stoppedLegacy=false;try{
-    const legacyId=['agy','powertools'].join('-'),legacyData=join(s.paths.root,'antigravity','plugin_data',legacyId);
+test('install leaves legacy powertools running and does not copy its account data',async()=>{
+  const s=sandbox();
+  try {
+    const legacyId='agy-powertools';
+    const legacyData=join(s.paths.root,'antigravity','plugin_data',legacyId);
     mkdirSync(join(legacyData,'runtime'),{recursive:true});
-    writeFileSync(join(legacyData,'settings.json'),'{"language":"en"}');
-    writeFileSync(join(legacyData,'goals.json'),'{"c1":{"text":"ship"}}');
-    writeFileSync(join(legacyData,'accounts.json'),'{"accounts":[{"id":"a1","email":"u@example.com"}]}');
-    atomicJson(s.paths.config,{plugins:{other:{enabled:true},[legacyId]:{enabled:true}}});
-    const res=await installPlugin({bundle:original,home:s.home,stop:async dir=>{if(dir.includes(legacyId))stoppedLegacy=true;}});
-    assert.equal(res.migratedLegacy,true);assert.equal(stoppedLegacy,true);
-    const cfg=JSON.parse(readFileSync(s.paths.config,'utf8'));
-    assert.equal(cfg.plugins[legacyId].enabled,false);assert.equal(cfg.plugins['agy-max'].enabled,true);
-    assert.equal(readFileSync(join(s.paths.data,'settings.json'),'utf8'),'{"language":"en"}');
-    assert.equal(readFileSync(join(s.paths.data,'goals.json'),'utf8'),'{"c1":{"text":"ship"}}');
-    assert.equal(readFileSync(join(s.paths.data,'accounts.json'),'utf8'),'{"accounts":[{"id":"a1","email":"u@example.com"}]}');
-    writeFileSync(join(legacyData,'settings.json'),'{"language":"ja"}');
-    await installPlugin({bundle:original,home:s.home,stop});
-    assert.equal(readFileSync(join(s.paths.data,'settings.json'),'utf8'),'{"language":"en"}');
+    const files=['settings.json','goals.json','accounts.json'];
+    for(const file of files)writeFileSync(join(legacyData,file),'{"fixture":true}');
+    atomicJson(s.paths.config,{plugins:{[legacyId]:{enabled:true}}});
+    const stopped=[];
+    await installPlugin({bundle:original,home:s.home,stop:async dir=>{stopped.push(dir);}});
+    assert.deepEqual(stopped,[join(s.paths.data,'runtime')]);
+    assert.equal(JSON.parse(readFileSync(s.paths.config)).plugins[legacyId].enabled,true);
+    for(const file of files){
+      assert.equal(existsSync(join(s.paths.data,file)),false);
+      assert.equal(readFileSync(join(legacyData,file),'utf8'),'{"fixture":true}');
+    }
   }finally{s.clean();}
 });
 
@@ -327,12 +287,11 @@ test('mergeLoopbackNoProxy keeps both IPv6 loopback forms and existing entries',
   assert.equal(Object.hasOwn(merged,'No_Proxy'),false);
 });
 
-test('maintenance.lock and update.lock recover from corrupt files and invalid PIDs without deadlocking',async()=>{
+test('maintenance.lock recovers from corrupt files and invalid PIDs without deadlocking',async()=>{
   const s=sandbox();
   try{
     mkdirSync(s.paths.data,{recursive:true});
     const mLock=join(s.paths.data,'..','.agy-max.lock');
-    const uLock=join(s.paths.data,'update.lock');
     const past=new Date(Date.now()-5000);
 
     // Invalid PIDs (0, -1, non-integer, missing) are replaced immediately
@@ -348,20 +307,13 @@ test('maintenance.lock and update.lock recover from corrupt files and invalid PI
     writeFileSync(mLock,'');
     assert.throws(()=>acquireLockFile(mLock,{busyMessage:'busy',corruptGraceMs:2000}),/busy/);
 
-    // Truncated/empty lock file older than grace period is recovered cleanly by installPlugin & startUpdate
+    // Truncated/empty lock file older than grace period is recovered cleanly by installPlugin
     writeFileSync(mLock,'{"pid":');
     utimesSync(mLock,past,past);
     const res=await installPlugin({bundle:older,home:s.home,stop});
     assert.equal(res.version,older.version);
     assert.equal(existsSync(mLock),false);
 
-    writeFileSync(uLock,'');
-    utimesSync(uLock,past,past);
-    const bytes=encodePackage(newer),name=releaseName(newer.version);
-    const fetcher=async()=>new Response(JSON.stringify({tag_name:'v'+newer.version,assets:[{name,state:'uploaded',digest:'sha256:'+sha256(bytes)}]}));
-    const started=await startUpdate({home:s.home,currentVersion:older.version,expectedVersion:newer.version,project:{githubUrl:'https://github.com/test/project'},fetcher,launch:async()=>process.pid});
-    assert.equal(started.status,'preparing');
-    assert.equal(JSON.parse(readFileSync(uLock,'utf8')).pid,process.pid);
   }finally{s.clean();}
 });
 

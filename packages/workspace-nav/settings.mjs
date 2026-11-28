@@ -11,8 +11,7 @@ export const WORKSPACE_NAV_DEFAULTS = Object.freeze({
   priorityWindow: '24h',
   priorityMaxItems: 5,
   priorityVisibleRows: 5,
-  taskbarBadge: true,
-  agyFast: true
+  taskbarBadge: true
 });
 
 export const WORKSPACE_NAV_KEYS = Object.freeze(Object.keys(WORKSPACE_NAV_DEFAULTS));

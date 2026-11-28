@@ -4,12 +4,12 @@
     "main.mjs"
   ],
   "env": {
-    "AGY_MAX_VERSION": "1.4.2",
+    "AGY_MAX_VERSION": "1.4.2-fork.1",
     "NODE_USE_ENV_PROXY": "1"
   },
   "restart_policy": "always",
   "display_name": "Antigravity Max",
-  "description": "All-in-one flagship workbench, Codex workflow, Prism optics, context telemetry, and usage dashboard for Antigravity 2.0.",
+  "description": "Antigravity workbench with local module packages and a usage dashboard.",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": false

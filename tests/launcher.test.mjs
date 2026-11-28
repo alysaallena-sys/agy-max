@@ -336,7 +336,8 @@ test('Sidecar Aux Pane Web UI serves post-update prompt copy, enforces token aut
     const html = renderAuxPaneHtml({ version: '2.13.0', language: 'zh-CN' });
     assert.ok(html.includes('需要重启 Antigravity 以启用 Antigravity Max 插件'));
     assert.ok(html.includes('复制启动命令'));
-    assert.ok(html.includes('检查插件更新'));
+    assert.ok(html.includes('手动安装与当前 Antigravity 版本兼容的本分支安装包'));
+    assert.equal(html.includes('id="check-update-btn"'), false);
     assert.ok(html.includes('复制诊断信息'));
     assert.ok(html.includes('id="mac-dock-hint"'));
     assert.ok(html.includes("data.platform === 'darwin'"));

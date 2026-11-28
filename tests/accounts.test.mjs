@@ -412,9 +412,14 @@ test('AccountSwitcher, Quotas, and Settings implement master switch risk warning
 
   // Master switch OFF: hides switcher & accounts management, Settings opens risk confirmation dialog before enabling
   const changes = [];
-  const offUi = createPanelHarness({ activeId: 'acct-1', accounts: realAccounts }, { multiAccount: false }, { onChange: p => changes.push(p) });
+  const quotaClicks = [];
+  const offUi = createPanelHarness({ activeId: 'acct-1', accounts: realAccounts }, { multiAccount: false }, { onChange: p => changes.push(p), onRefreshQuotas: id => quotaClicks.push(id) });
   assert.equal(offUi.renderSwitcher(), null);
-  assert.equal(offUi.find(offUi.renderQuotas(), 'agy-accounts-overview'), null);
+  const quotaView = offUi.renderQuotas();
+  assert.equal(offUi.find(quotaView, 'agy-accounts-overview'), null);
+  assert.deepEqual(quotaClicks, []);
+  offUi.find(quotaView, 'agy-live-current-quota').props.onClick();
+  assert.deepEqual(quotaClicks, ['']);
   let settingsTree = offUi.renderSettings();
   const masterToggle = offUi.find(settingsTree, 'agy-setting-multiAccount');
   assert.ok(masterToggle);

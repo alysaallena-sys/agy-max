@@ -1,9 +1,9 @@
 {
   "id": "i18n",
-  "version": "1.4.2",
+  "version": "1.4.2-fork.1",
   "coreRange": ">=1.4.0",
   "defaultInstalled": true,
-  "displayName": { "zh-CN": "多语言与市场汉化", "en": "Localization & Marketplace i18n" },
+  "displayName": { "zh-CN": "离线界面翻译", "en": "Offline UI localization" },
   "serverEntry": "./service.mjs",
   "settingsSchema": "./settings.mjs",
   "clientHelpers": ["zh-tw.mjs"],

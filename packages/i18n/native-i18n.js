@@ -239,191 +239,37 @@
     return isTraditional(language)?tw(translated):translated;
   };
   function localizer(){
-    const MP_STORAGE_KEY='agy-marketplace-i18n-v2',MP_CACHE_CAP=2500,MP_BATCH_MAX=24,MP_COOLDOWN_MS=45000;
-    const TITLE_CONNECTORS=new Set(['and','or','of','for','in','on','to','with','by','the','&','-','/']);
-    const originals=new Map(),attrs=new Map(),dynCache=new Map(),pendingNodes=new Map(),inFlightTexts=new Set(),failedTexts=new Map();
-    let language=globalThis.__agyInitialSettings?.language||'zh-CN',marketplaceEnabled=globalThis.__agyInitialSettings?.marketplaceTranslate!==false,translateBatch=null,disposed=false,flushTimer=null,persistTimer=null;
+    const originals = new Map();
+    const attrs = new Map();
+    let language = globalThis.__agyInitialSettings?.language || 'zh-CN';
+    let disposed = false;
     try{const saved=localStorage.getItem('agy-powertools-language');if(['zh-CN','zh-TW','yue','en','ja'].includes(saved))language=saved;}catch{}
-    try{
-      localStorage.removeItem?.('agy-marketplace-i18n-v1');
-      const rawCache=localStorage.getItem(MP_STORAGE_KEY);
-      if(rawCache){
-        const parsed=JSON.parse(rawCache);
-        if(Array.isArray(parsed)){
-          for(const item of parsed){
-            if(Array.isArray(item)&&typeof item[0]==='string'&&typeof item[1]==='string'&&item[0]&&item[1])dynCache.set(item[0],item[1]);
-            if(dynCache.size>=MP_CACHE_CAP)break;
-          }
-        }
-      }
-    }catch{}
     if(globalThis.__agyInitialSettings?.enabled===false)language='en';
-    const onMarketplaceRoute=()=>{try{const p=String(globalThis.location?.pathname||'');return p==='/customizations'||p.startsWith('/customizations/');}catch{return false;}};
-    let lastMpRoute=onMarketplaceRoute();
     // Code editors, diff views and terminals show the user's own text, never UI labels.
     const codeSurfaces='kbd,samp,.monaco-editor,.monaco-diff-editor,.view-lines,.cm-editor,.cm-content,.xterm,.code-block,.font-mono,.shiki,.hljs,[data-testid*="diff"],[data-testid*="code-viewer"],[data-testid*="file-viewer"],[data-testid*="file-content"],[data-testid*="editor-content"],[data-testid*="terminal"]';
     const baseExcluded='head,title,[data-agy-powertools-root],[data-agy-management-page],[data-testid="conversation-view"],[data-testid="planner-response-text"],[data-testid="user-input-step"],[contenteditable],pre,code,script,style,textarea,input,.post-body,.post-md,#ov-frame,.raw,.raw-pre,.swarm-title,'+codeSurfaces;
     const excluded=baseExcluded+',[data-markdown-root]';
-    const mpExcluded='aside,nav,[data-testid="sidebar-navigation-items"],[data-testid="conversation-row-sidebar"],.agy-sidebar-row,a[href^="/c/"],a[href="/powertools"],a[href="/automations"],a[href="/customizations"],[data-testid="customization-card"] a,[data-testid="doc-row-title"],h1,h2,h3,h4,h5,h6,[role="tab"],[role="switch"],[role="menuitem"],[role="option"],[role="combobox"],select,label,svg,'+baseExcluded;
-    function clearMpTitle(el){
-      if(el&&el.getAttribute?.('data-agy-mp-title')==='1'){
-        el.removeAttribute?.('title');
-        el.removeAttribute?.('data-agy-mp-title');
-      }
-    }
-    function isMarketplaceDescription(node,trimmed){
-      const el=node.parentElement;
-      if(!el||el.closest?.(mpExcluded))return false;
-      if(typeof document.querySelector==='function'&&document.querySelector('.agy-sheet,[role="dialog"]')){
-        if(!el.closest?.('.agy-sheet,[role="dialog"]'))return false;
-      }
-      const cls=typeof el.className==='string'?el.className:'';
-      const isMuted=/\btext-muted(?:-foreground)?\b/.test(cls);
-      const btn=el.closest?.('button,[role="button"]');
-      if(btn&&!btn.matches?.('[data-testid="plugin-suggested-prompt-row"]')&&!isMuted)return false;
-      const inMpMarkdown=Boolean(el.closest?.('[data-markdown-root]'));
-      const isDisclaimer=Boolean(el.matches?.('[data-testid="third-party-tools-disclaimer"]'));
-      if(!inMpMarkdown&&!isDisclaimer&&(el.childElementCount??el.children?.length??0)>0)return false;
-      if(inMpMarkdown&&!el.closest?.('p,li,blockquote,td'))return false;
-      if(!isMuted&&!inMpMarkdown){
-        if(/\b(?:font-(?:medium|semibold|bold|extrabold)|text-(?:lg|xl|2xl|3xl))\b/.test(cls))return false;
-        if(el.closest?.('.font-medium,.font-semibold,.font-bold,.font-extrabold'))return false;
-        if(typeof globalThis.getComputedStyle==='function'){
-          try{const fw=globalThis.getComputedStyle(el)?.fontWeight||'';if(fw==='bold'||Number(fw)>=500)return false;}catch{}
-        }
-      }
-      if(trimmed.length<10||trimmed.length>1400||/[\u3040-\u30ff]/.test(trimmed))return false;
-      const latin=(trimmed.match(/[A-Za-z]/g)||[]).length;
-      if(latin<8)return false;
-      const cjk=(trimmed.match(/[\u3400-\u4dbf\u4e00-\u9fff]/g)||[]).length;
-      if(cjk>0&&cjk/(cjk+latin)>=0.3)return false;
-      if(/^(?:https?:\/\/|file:\/\/|[~./\\]|[A-Za-z]:\\|(?:npx|uvx|bunx|pnpx|node|python3?|deno|docker|sh|bash|zsh)\s|[a-z0-9_.-]+@[a-z0-9_.-]+|@[a-z0-9_-]+\/[a-z0-9_.-]+|by\s+\S+)/i.test(trimmed))return false;
-      const words=trimmed.split(/\s+/).filter(Boolean);
-      if(words.length<2)return false;
-      if(words.length===2&&words.some(w=>/[a-z0-9]+[-_/][a-z0-9]+/i.test(w))&&!/[.,;:!?…]|\.{2,}/.test(trimmed))return false;
-      if(words.length<=5&&!/[.,;:!?…]|\.{2,}/.test(trimmed)){
-        if(words.every(w=>TITLE_CONNECTORS.has(w.toLowerCase())||/^[A-Z0-9@]/.test(w)))return false;
-      }
-      return true;
-    }
-    function schedulePersistCache(){
-      if(persistTimer||disposed)return;
-      persistTimer=setTimeout(()=>{
-        persistTimer=null;
-        try{localStorage.setItem(MP_STORAGE_KEY,JSON.stringify([...dynCache.entries()]));}catch{}
-      },250);
-    }
-    function rememberDynCache(key,val){
-      if(dynCache.has(key))dynCache.delete(key);
-      dynCache.set(key,val);
-      while(dynCache.size>MP_CACHE_CAP)dynCache.delete(dynCache.keys().next().value);
-      schedulePersistCache();
-    }
-    function flushPending(){
-      flushTimer=null;
-      if(disposed||!translateBatch||!marketplaceEnabled||isPassThrough(language)||!onMarketplaceRoute())return;
-      const now=Date.now(),batch=[],batchNodes=new Map();
-      for(const [txt,nodeSet]of pendingNodes){
-        for(const n of nodeSet)if(n.isConnected===false)nodeSet.delete(n);
-        if(!nodeSet.size){pendingNodes.delete(txt);continue;}
-        if(dynCache.has(txt)){
-          pendingNodes.delete(txt);
-          for(const n of nodeSet)textNode(n);
-          continue;
-        }
-        if(inFlightTexts.has(txt))continue;
-        const retryAt=failedTexts.get(txt)||0;
-        if(retryAt>now)continue;
-        batch.push(txt);
-        batchNodes.set(txt,new Set(nodeSet));
-        pendingNodes.delete(txt);
-        inFlightTexts.add(txt);
-        if(batch.length>=MP_BATCH_MAX)break;
-      }
-      if(pendingNodes.size)scheduleFlush();
-      if(!batch.length)return;
-      void Promise.resolve(translateBatch(batch)).then(res=>{
-        const map=res?.translations||{};
-        for(const txt of batch){
-          inFlightTexts.delete(txt);
-          const hit=typeof map[txt]==='string'?map[txt].trim():'';
-          if(hit){
-            failedTexts.delete(txt);
-            rememberDynCache(txt,hit);
-            if(!disposed){
-              for(const n of batchNodes.get(txt)||[])if(n.isConnected!==false)textNode(n);
-              for(const n of pendingNodes.get(txt)||[])if(n.isConnected!==false)textNode(n);
-              pendingNodes.delete(txt);
-            }
-          }else{
-            failedTexts.set(txt,Date.now()+MP_COOLDOWN_MS);
-          }
-        }
-      }).catch(()=>{
-        const retryAt=Date.now()+MP_COOLDOWN_MS;
-        for(const txt of batch){inFlightTexts.delete(txt);failedTexts.set(txt,retryAt);}
-      });
-    }
-    function scheduleFlush(){
-      if(disposed||flushTimer||!translateBatch||!pendingNodes.size)return;
-      flushTimer=setTimeout(flushPending,60);
-    }
-    function queueDynamicNode(trimmed,node){
-      let set=pendingNodes.get(trimmed);
-      if(!set){set=new Set();pendingNodes.set(trimmed,set);}
-      set.add(node);
-      scheduleFlush();
-    }
-    function textNode(node){
-      const el=node.parentElement;
-      if(!el||el.closest?.(baseExcluded))return;
-      const entry=originals.get(node),current=node.nodeValue;
-      const original=entry&&current===entry.last?entry.original:current;
-      const trimmed=original.trim();
-      if(!trimmed){originals.delete(node);return;}
-      const inMarkdown=Boolean(el.closest?.('[data-markdown-root]'));
-      const staticHit=inMarkdown?null:nativeTranslation(trimmed);
-      if(staticHit!=null){
-        clearMpTitle(el);
-        const target=isTraditional(language)?tw(staticHit):staticHit;
-        const translated=isPassThrough(language)?original:original.replace(trimmed,target);
-        if(current!==translated)node.nodeValue=translated;
-        originals.set(node,{original,last:translated});
-        return;
-      }
-      const mpActive=marketplaceEnabled&&!isPassThrough(language)&&onMarketplaceRoute();
-      if(!mpActive||!isMarketplaceDescription(node,trimmed)){
-        if(entry?.dynamic){
-          if(current!==original)node.nodeValue=original;
-          clearMpTitle(el);
-        }
+    function textNode(node) {
+      const el = node.parentElement;
+      if (!el || el.closest?.(excluded)) return;
+      const entry = originals.get(node);
+      const current = node.nodeValue;
+      const original = entry && current === entry.last ? entry.original : current;
+      const trimmed = original.trim();
+      const translation = trimmed ? nativeTranslation(trimmed) : null;
+      if (translation == null) {
         originals.delete(node);
         return;
       }
-      const cachedZh=dynCache.get(trimmed);
-      if(cachedZh){
-        const target=isTraditional(language)?tw(cachedZh):cachedZh;
-        const translated=original.replace(trimmed,target);
-        if(current!==translated)node.nodeValue=translated;
-        if(!el.hasAttribute?.('title')||el.getAttribute?.('data-agy-mp-title')==='1'){
-          if(el.getAttribute?.('title')!==trimmed)el.setAttribute?.('title',trimmed);
-          if(el.getAttribute?.('data-agy-mp-title')!=='1')el.setAttribute?.('data-agy-mp-title','1');
-        }
-        originals.set(node,{original,last:translated,dynamic:true});
-        return;
-      }
-      if(entry?.dynamic&&current!==original){
-        node.nodeValue=original;
-        clearMpTitle(el);
-      }
-      originals.set(node,{original,last:original,dynamic:true});
-      queueDynamicNode(trimmed,node);
+      const target = isTraditional(language) ? tw(translation) : translation;
+      const translated = isPassThrough(language) ? original : original.replace(trimmed, target);
+      if (current !== translated) node.nodeValue = translated;
+      originals.set(node, { original, last: translated });
     }
     function attributes(el){
       if(el.closest?.('[data-agy-powertools-root],[data-agy-management-page],[data-testid="planner-response-text"],[data-testid="user-input-step"],pre,code,script,style,[data-markdown-root],.post-body,.post-md,#ov-frame,.raw,.raw-pre,.swarm-title,'+codeSurfaces))return;
       let rec=attrs.get(el);
       for(const name of ['placeholder','title']){
-        if(name==='title'&&el.getAttribute?.('data-agy-mp-title')==='1')continue;
         const key='data-agy-original-'+name;
         const current=el.getAttribute(name);
         if(current==null){
@@ -451,8 +297,7 @@
       if(root.nodeType===3){textNode(root);return;}
       if(root.nodeType!==1&&root.nodeType!==9)return;
       if(root.nodeType===1)attributes(root);
-      const skipSel=onMarketplaceRoute()?baseExcluded:excluded;
-      if(root.nodeType===1&&root.closest?.(skipSel))return;
+      if(root.nodeType===1&&root.closest?.(excluded))return;
       const walker=document.createTreeWalker(root,NodeFilter.SHOW_TEXT);let node;
       while((node=walker.nextNode()))textNode(node);
       for(const el of root.querySelectorAll?.('[placeholder],[title]')||[])attributes(el);
@@ -467,18 +312,24 @@
       for(const [el]of attrs)if(el.isConnected===false)attrs.delete(el);
     });
     observer.observe(document,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['placeholder','title']});
-    function configureMarketplace(cfg={}){
-      const prevEnabled=marketplaceEnabled,hadFn=Boolean(translateBatch);
-      if(typeof cfg.enabled==='boolean')marketplaceEnabled=cfg.enabled;
-      if(typeof cfg.translateBatch==='function')translateBatch=cfg.translateBatch;
-      const nowRoute=onMarketplaceRoute(),routeChanged=lastMpRoute!==nowRoute;
-      lastMpRoute=nowRoute;
-      if(prevEnabled!==marketplaceEnabled||routeChanged)scan(document.body||document);
-      else if(!hadFn&&translateBatch&&pendingNodes.size)scheduleFlush();
-    }
     function apply(next,persist=true){const changed=language!==next;language=next;if(changed&&persist){try{localStorage.setItem('agy-powertools-language',language);}catch{}}if(changed||(!originals.size&&!attrs.size))scan(document.body||document);}
-    function dispose(){disposed=true;if(flushTimer){clearTimeout(flushTimer);flushTimer=null;}if(persistTimer){clearTimeout(persistTimer);persistTimer=null;}pendingNodes.clear();inFlightTexts.clear();observer.disconnect();for(const [node,v]of originals){if(node.isConnected!==false&&node.nodeValue===v.last)node.nodeValue=v.original;if(v.dynamic)clearMpTitle(node.parentElement);}for(const [el,rec]of attrs)for(const name of ['placeholder','title']){const entry=rec?.[name];const attr='data-agy-original-'+name;if(entry&&el.isConnected!==false&&el.getAttribute(name)===entry.last)el.setAttribute(name,entry.original);if(el.hasAttribute(attr))el.removeAttribute(attr);}originals.clear();attrs.clear();}
-    scan(document.body||document);return{apply,configureMarketplace,dispose,get language(){return language;}};
+    function dispose() {
+      disposed = true;
+      observer.disconnect();
+      for (const [node, entry] of originals) {
+        if (node.isConnected !== false && node.nodeValue === entry.last) node.nodeValue = entry.original;
+      }
+      for (const [el, record] of attrs) {
+        for (const [name, entry] of Object.entries(record)) {
+          if (el.isConnected !== false && el.getAttribute(name) === entry.last) el.setAttribute(name, entry.original);
+          el.removeAttribute('data-agy-original-' + name);
+        }
+      }
+      originals.clear();
+      attrs.clear();
+    }
+    scan(document.body || document);
+    return { apply, dispose, get language() { return language; } };
   }
   globalThis.__agyLocalization?.dispose();
   globalThis.__agyI18n={t,localizer};

@@ -6,14 +6,14 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import vm from 'node:vm';
 import { createHookBus } from '../packages/core/hook-bus.mjs';
-import { nativeSource } from '../lib/native-host.mjs';
+import { nativeSource, swarmI18nSource } from '../lib/native-host.mjs';
 import { createSettingsStore, DEFAULT_SETTINGS } from '../lib/settings.mjs';
 import { ALL_MODULE_IDS, DEFAULT_MODULE_IDS } from '../packages/core/catalog.mjs';
-import { collectModuleBundle, encodeModuleBundle, moduleReleaseName, sha256Hex } from '../packages/core/module-bundle.mjs';
+import { collectModuleBundle, encodeModuleBundle, moduleSeedName } from '../packages/core/module-bundle.mjs';
 import { createModuleRegistry } from '../packages/core/module-registry.mjs';
-import { buildAllModuleSeeds } from '../scripts/build-seeds.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+const releaseVersion = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')).version;
 
 function makeSandbox() {
   const root = mkdtempSync(join(tmpdir(), 'agy-mod-arch-'));
@@ -24,8 +24,7 @@ function makeSandbox() {
   return { root, home, dataDir, clean: () => rmSync(root, { recursive: true, force: true }) };
 }
 
-test('fresh install pre-installs only the 4 core modules and excludes optional module bytes from nativeSource', () => {
-  buildAllModuleSeeds(REPO_ROOT);
+test('fresh install pre-installs only the 4 core modules and excludes optional module bytes from nativeSource', async () => {
   const s = makeSandbox();
   try {
     const settingsStore = createSettingsStore(s.dataDir);
@@ -35,7 +34,7 @@ test('fresh install pre-installs only the 4 core modules and excludes optional m
       dataDir: s.dataDir,
       settingsStore,
       defaultSettings: DEFAULT_SETTINGS,
-      version: '1.4.1'
+      version: releaseVersion
     });
 
     assert.deepEqual(registry.activeIds(), DEFAULT_MODULE_IDS);
@@ -56,8 +55,9 @@ test('fresh install pre-installs only the 4 core modules and excludes optional m
     assert.equal(leanSrc.includes('__agyCreateAuxFileTree'), true);
 
     const leanHash = leanSrc.match(/__agyNativeBuildHash="([0-9a-f]+)"/)?.[1];
+    await registry.installModule('optics');
     const withOpticsSrc = nativeSource('https://127.0.0.1:5000', [], {
-      activeModules: [...registry.activeIds(), 'optics'],
+      activeModules: registry.activeIds(),
       resolveModuleDir: id => registry.moduleDir(id)
     });
     const opticsHash = withOpticsSrc.match(/__agyNativeBuildHash="([0-9a-f]+)"/)?.[1];
@@ -68,27 +68,12 @@ test('fresh install pre-installs only the 4 core modules and excludes optional m
   }
 });
 
-test('online SHA-256 verified module download, offline seed fallback, and data-preserving vs purge uninstall', async () => {
+test('module installations use packaged seeds and preserve or purge saved settings as requested', async () => {
   const s = makeSandbox();
   try {
     const settingsStore = createSettingsStore(s.dataDir);
-    const opticsBundle = collectModuleBundle(join(REPO_ROOT, 'packages', 'optics'), '1.4.1', { repoRoot: REPO_ROOT });
-    const opticsGz = encodeModuleBundle(opticsBundle);
-    const opticsAsset = moduleReleaseName('optics', '1.4.1');
-    const opticsSha = sha256Hex(opticsGz);
-
-    let networkMode = 'ok';
-    const fetcher = async url => {
-      if (networkMode === 'offline') throw new Error('connect ETIMEDOUT');
-      if (String(url).endsWith('.sha256')) {
-        return { ok: true, text: async () => `${networkMode === 'tampered' ? '0'.repeat(64) : opticsSha}  ${opticsAsset}\n` };
-      }
-      return {
-        ok: true,
-        url: 'https://objects.githubusercontent.com/release-asset',
-        arrayBuffer: async () => opticsGz
-      };
-    };
+    let requests = 0;
+    const fetcher = () => { requests++; throw new Error('network disabled'); };
 
     const changes = [];
     const registry = createModuleRegistry({
@@ -97,29 +82,18 @@ test('online SHA-256 verified module download, offline seed fallback, and data-p
       dataDir: s.dataDir,
       settingsStore,
       defaultSettings: DEFAULT_SETTINGS,
-      version: '1.4.1',
+      version: releaseVersion,
       githubUrl: 'https://github.com/wangbingnan136/agy-max',
       fetcher,
       onModulesChanged: evt => { changes.push(`${evt.action}:${evt.id}`); }
     });
 
-    // 1. Online verified install
-    const resOnline = await registry.installModule('optics');
-    assert.equal(resOnline.delivery, 'online');
-    assert.equal(registry.isActive('optics'), true);
+    for (const id of ['optics', 'proxy', 'accounts']) {
+      assert.equal((await registry.installModule(id, { preferSeed: false })).delivery, 'seed');
+      assert.equal(registry.isActive(id), true);
+    }
+    assert.equal(requests, 0);
     assert.equal(existsSync(join(s.dataDir, 'modules', 'optics', 'prism-optics.js')), true);
-
-    // 2. Offline resilient fallback to local dormant seed (solves no-network proxy bootstrap)
-    networkMode = 'offline';
-    const resSeed = await registry.installModule('proxy');
-    assert.equal(resSeed.delivery, 'seed');
-    assert.equal(registry.isActive('proxy'), true);
-
-    // 3. Tampered online checksum is rejected and safely falls back to verified local seed
-    networkMode = 'tampered';
-    const resTamperFallback = await registry.installModule('accounts');
-    assert.equal(resTamperFallback.delivery, 'seed');
-    assert.equal(registry.isActive('accounts'), true);
 
     // 4. Customize optics settings, then uninstall WITHOUT purge -> settings snapshot preserved & restored on reinstall
     settingsStore.set({ themePalette: 'obsidian', userBubbleTint: true, userBubbleColor: '#336699' });
@@ -146,7 +120,36 @@ test('online SHA-256 verified module download, offline seed fallback, and data-p
   }
 });
 
-test('Scheme C dev-local directory takes priority and v1.4.x upgrade keeps the optional modules in use', async () => {
+test('missing, corrupt and wrong-version seeds cannot fall back to packaged source or the network', async () => {
+  const s = makeSandbox();
+  try {
+    const id = 'optics';
+    const root = join(s.root, 'distribution');
+    const packageDir = join(root, 'packages', id);
+    const seedsDir = join(root, 'vendor', 'seeds');
+    mkdirSync(packageDir, { recursive: true });
+    mkdirSync(seedsDir, { recursive: true });
+    writeFileSync(join(packageDir, 'module.json'), JSON.stringify({ id, version: releaseVersion }));
+    const registry = createModuleRegistry({
+      home: s.home, pluginRoot: root, dataDir: s.dataDir, version: releaseVersion,
+      githubUrl: 'https://github.com/owner/repo', fetcher: () => assert.fail('unexpected network access')
+    });
+    const seedPath = join(seedsDir, moduleSeedName(id));
+    await assert.rejects(registry.installModule(id), /缺少本地模块包/);
+    writeFileSync(seedPath, 'corrupt');
+    await assert.rejects(registry.installModule(id));
+    writeFileSync(seedPath, encodeModuleBundle(collectModuleBundle(packageDir, '0.0.0')));
+    await assert.rejects(registry.installModule(id), /版本无效/);
+    assert.equal(registry.isActive(id), false);
+    const resolveModuleDir = modId => registry.moduleDir(modId);
+    assert.equal(swarmI18nSource({}, { resolveModuleDir }), '');
+    assert.throws(() => nativeSource('https://127.0.0.1', [], { activeModules: ['i18n'], resolveModuleDir }), /模块不可用/);
+  } finally {
+    s.clean();
+  }
+});
+
+test('sibling development plugins cannot override shipped code and upgrades preserve module choices', async () => {
   const s = makeSandbox();
   try {
     // Simulate a v1.4.x user who had proxy, multi-account and SSH projects before upgrading
@@ -167,7 +170,7 @@ test('Scheme C dev-local directory takes priority and v1.4.x upgrade keeps the o
     // Place a standalone Dev-Local plugin at ~/.gemini/config/plugins/agy-optics
     const devOpticsDir = join(s.home, '.gemini', 'config', 'plugins', 'agy-optics');
     mkdirSync(devOpticsDir, { recursive: true });
-    writeFileSync(join(devOpticsDir, 'module.json'), JSON.stringify({ id: 'optics', version: '1.4.1', clientScripts: ['prism-optics.js'] }));
+    writeFileSync(join(devOpticsDir, 'module.json'), JSON.stringify({ id: 'optics', version: releaseVersion, clientScripts: ['prism-optics.js'] }));
     writeFileSync(join(devOpticsDir, 'prism-optics.js'), '/* custom-dev-optics-marker */');
 
     const settingsStore = createSettingsStore(s.dataDir);
@@ -177,7 +180,7 @@ test('Scheme C dev-local directory takes priority and v1.4.x upgrade keeps the o
       dataDir: s.dataDir,
       settingsStore,
       defaultSettings: DEFAULT_SETTINGS,
-      version: '1.4.1'
+      version: releaseVersion
     });
 
     const list = registry.listModules();
@@ -188,25 +191,30 @@ test('Scheme C dev-local directory takes priority and v1.4.x upgrade keeps the o
     assert.equal(byId.get('ssh-remote').active, true);
     assert.equal(byId.get('ssh-remote').hasSavedData, true);
     assert.equal(registry.isActive('telemetry'), true);
-    assert.equal(byId.get('optics').active, true);
-    assert.equal(byId.get('optics').source, 'dev-local');
-    assert.equal(byId.get('optics').localPath, devOpticsDir);
+    assert.equal(byId.get('optics').active, false);
+    await registry.installModule('optics');
+    assert.equal(registry.resolveModuleState('optics').source, 'store');
+    const moduleDir = registry.moduleDir('optics');
+    writeFileSync(join(moduleDir, 'prism-optics.js'), '/* stale cached module */');
+    writeFileSync(join(moduleDir, 'old-module.js'), '/* surplus old release file */');
+    assert.equal(registry.moduleDir('optics'), moduleDir);
+    assert.equal(readFileSync(join(moduleDir, 'prism-optics.js'), 'utf8').includes('stale cached module'), false);
+    assert.equal(existsSync(join(moduleDir, 'old-module.js')), false);
 
     const devSrc = nativeSource('https://127.0.0.1:5000', [], {
       activeModules: registry.activeIds(),
       resolveModuleDir: id => registry.moduleDir(id)
     });
-    assert.ok(devSrc.includes('custom-dev-optics-marker'));
+    assert.equal(devSrc.includes('custom-dev-optics-marker'), false);
 
-    // Dev-local directory cannot be deleted by store uninstall
-    await assert.rejects(() => registry.uninstallModule('optics'), /本地开发目录挂载/);
+    await registry.uninstallModule('optics');
     assert.equal(existsSync(join(devOpticsDir, 'prism-optics.js')), true);
   } finally {
     s.clean();
   }
 });
 
-test('ModulesCenter UI renders active/inactive cards, dev-local badges, and hides uninstalled settings sections', () => {
+test('ModulesCenter UI renders packaged module states and hides uninstalled settings sections', () => {
   const panelsSrc = readFileSync(join(REPO_ROOT, 'lib', 'native-panels.js'), 'utf8');
   const prismPanelsSrc = readFileSync(join(REPO_ROOT, 'lib', 'prism-panels.js'), 'utf8');
   let stateSlots = [];
@@ -232,7 +240,7 @@ test('ModulesCenter UI renders active/inactive cards, dev-local badges, and hide
   const mockCatalog = [
     { id: 'telemetry', active: true, source: 'store', bytes: 51000, displayName: { 'zh-CN': '统计与额度' }, description: { 'zh-CN': '统计说明' } },
     { id: 'optics', active: false, source: 'none', bytes: 0, hasSavedData: true, displayName: { 'zh-CN': '界面与光学' }, description: { 'zh-CN': '光学说明' } },
-    { id: 'ssh-remote', active: true, source: 'dev-local', localPath: '/dev/agy-ssh-remote', bytes: 32000, displayName: { 'zh-CN': 'SSH 远端工程' }, description: { 'zh-CN': 'SSH 说明' } }
+    { id: 'ssh-remote', active: true, source: 'store', bytes: 32000, displayName: { 'zh-CN': 'SSH 远端工程' }, description: { 'zh-CN': 'SSH 说明' } }
   ];
 
   const ctx = vm.createContext({
@@ -258,7 +266,7 @@ test('ModulesCenter UI renders active/inactive cards, dev-local badges, and hide
 
   const panels = ctx.__agyPanels({
     t: s => s,
-    version: '1.4.1',
+    version: releaseVersion,
     defaults: DEFAULT_SETTINGS,
     options: () => ({ ...DEFAULT_SETTINGS, enabled: true }),
     hasModuleCenter: true,
@@ -285,13 +293,15 @@ test('ModulesCenter UI renders active/inactive cards, dev-local badges, and hide
   assert.ok(modHtml.includes('agy-module-card-optics'));
   assert.ok(modHtml.includes('agy-module-install-optics'));
   assert.ok(modHtml.includes('未加载 (已保留配置)'));
-  assert.ok(modHtml.includes('agy-module-dev-ssh-remote'));
+  assert.ok(modHtml.includes('agy-module-card-ssh-remote'));
+  assert.equal(modHtml.includes('agy-module-dev-ssh-remote'), false);
 
   hookIdx = 0; stateSlots = [];
   const settingsDefaultUpdates = renderTree(h(panels.Settings));
   assert.equal(settingsDefaultUpdates.includes('agy-settings-cat-all'), false);
   assert.equal(settingsDefaultUpdates.includes('agy-settings-cat-updates'), true);
-  assert.equal(settingsDefaultUpdates.includes('agy-auto-update'), true);
+  assert.equal(settingsDefaultUpdates.includes('agy-setting-row-updates'), true);
+  assert.equal(settingsDefaultUpdates.includes('agy-auto-update'), false);
   assert.equal(settingsDefaultUpdates.includes('agy-settings-cat-optics'), false);
   assert.equal(settingsDefaultUpdates.includes('agy-setting-row-userBubbleTint'), false);
   assert.equal(settingsDefaultUpdates.includes('agy-setting-row-contextRing'), false);
@@ -323,7 +333,6 @@ test('all package manifests, module sources, and build scripts contain zero midd
 });
 
 test('all unpacked module bundles load service.mjs cleanly outside repo tree with zero parent-relative imports', async () => {
-  buildAllModuleSeeds(REPO_ROOT);
   for (const modId of ALL_MODULE_IDS) {
     const pkgDir = join(REPO_ROOT, 'packages', modId);
     for (const entry of readdirSync(pkgDir)) {
@@ -342,7 +351,7 @@ test('all unpacked module bundles load service.mjs cleanly outside repo tree wit
       dataDir: s.dataDir,
       settingsStore,
       defaultSettings: DEFAULT_SETTINGS,
-      version: '1.4.1'
+      version: releaseVersion
     });
     for (const optId of ['optics', 'accounts', 'proxy', 'ssh-remote']) {
       await registry.installModule(optId, { preferSeed: true });
@@ -380,7 +389,7 @@ test('syncIntegrations: true initializes without recursion and toggles SSH MCP +
   try {
     const installedDir = join(s.home, '.gemini', 'config', 'plugins', 'agy-max');
     mkdirSync(installedDir, { recursive: true });
-    writeFileSync(join(installedDir, 'plugin.json'), JSON.stringify({ id: 'agy-max', version: '1.4.1' }));
+    writeFileSync(join(installedDir, 'plugin.json'), JSON.stringify({ id: 'agy-max', version: releaseVersion }));
     writeFileSync(join(installedDir, 'mcp_config.json'), JSON.stringify({ mcpServers: { stale: { command: 'node' } } }));
     writeFileSync(join(installedDir, 'hooks.json'), JSON.stringify({
       'agy-max-telemetry': { enabled: false },
@@ -395,7 +404,7 @@ test('syncIntegrations: true initializes without recursion and toggles SSH MCP +
       dataDir: s.dataDir,
       settingsStore,
       defaultSettings: DEFAULT_SETTINGS,
-      version: '1.4.1',
+      version: releaseVersion,
       syncIntegrations: true
     });
 
@@ -426,7 +435,7 @@ test('syncIntegrations: true initializes without recursion and toggles SSH MCP +
   }
 });
 
-test('concurrent installs keep both modules, online modules refresh on core upgrade, purge clears keychain secrets, saved SSH data keeps the boundary on', async () => {
+test('concurrent installs keep both modules, previous online modules are replaced even at the same version, purge clears keychain secrets, saved SSH data keeps the boundary on', async () => {
   const s = makeSandbox();
   try {
     const installedDir = join(s.home, '.gemini', 'config', 'plugins', 'agy-max');
@@ -434,37 +443,25 @@ test('concurrent installs keep both modules, online modules refresh on core upgr
     writeFileSync(join(installedDir, 'plugin.json'), '{}');
     writeFileSync(join(installedDir, 'mcp_config.json'), JSON.stringify({ mcpServers: {} }));
     writeFileSync(join(installedDir, 'hooks.json'), JSON.stringify({ 'agy-max-ssh-boundary': { enabled: false } }));
-    const assets = Object.fromEntries(['proxy', 'accounts'].map(id => [
-      moduleReleaseName(id, '1.4.0'),
-      encodeModuleBundle(collectModuleBundle(join(REPO_ROOT, 'packages', id), '1.4.0', { repoRoot: REPO_ROOT }))
-    ]));
-    let releaseAccounts;
-    const accountsGate = new Promise(resolve => { releaseAccounts = resolve; });
-    const fetcher = async url => {
-      const name = String(url).split('/').pop();
-      if (name.endsWith('.sha256')) return { ok: true, text: async () => `${sha256Hex(assets[name.slice(0, -7)])}  ${name.slice(0, -7)}\n` };
-      if (name.includes('accounts')) await accountsGate;
-      return { ok: true, url: 'https://objects.githubusercontent.com/asset', arrayBuffer: async () => assets[name] };
-    };
     const removed = { accounts: [], ssh: [] };
     const vaults = { accounts: { removeSaved: id => removed.accounts.push(id) }, ssh: { removePassword: id => removed.ssh.push(id) } };
-    const make = version => createModuleRegistry({
+    const make = () => createModuleRegistry({
       home: s.home, pluginRoot: REPO_ROOT, installedPluginDir: installedDir, dataDir: s.dataDir,
       settingsStore: createSettingsStore(s.dataDir), defaultSettings: DEFAULT_SETTINGS,
-      version, githubUrl: 'https://github.com/owner/repo', fetcher, syncIntegrations: true, vaults
+      version: releaseVersion, syncIntegrations: true, vaults
     });
 
-    const old = make('1.4.0');
-    const slowInstall = old.installModule('accounts');
-    await old.installModule('proxy');
-    releaseAccounts();
-    assert.equal((await slowInstall).delivery, 'online');
+    const old = make();
+    const results = await Promise.all([old.installModule('accounts'), old.installModule('proxy')]);
+    assert.deepEqual(results.map(result => result.delivery), ['seed', 'seed']);
     assert.equal(old.isActive('proxy'), true);
     assert.equal(old.isActive('accounts'), true);
 
-    const upgraded = make('1.4.2');
+    const receiptPath = join(s.dataDir, 'modules', 'proxy', '.agy-module-receipt.json');
+    writeFileSync(receiptPath, JSON.stringify({ version: releaseVersion, onlineInstalled: true }));
+    const upgraded = make();
     upgraded.ensureInitialized();
-    const receipt = JSON.parse(readFileSync(join(s.dataDir, 'modules', 'proxy', '.agy-module-receipt.json'), 'utf8'));
+    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
     assert.notEqual(receipt.onlineInstalled, true);
     assert.ok(receipt.seedSha256);
 
@@ -474,11 +471,11 @@ test('concurrent installs keep both modules, online modules refresh on core upgr
 
     mkdirSync(join(s.dataDir, 'ssh-projects'), { recursive: true });
     writeFileSync(join(s.dataDir, 'ssh-projects', 'hosts.json'), JSON.stringify({ format: 1, hosts: { 'host-1': { id: 'host-1' } } }));
-    make('1.4.2').ensureInitialized();
+    make().ensureInitialized();
     const hooksWithData = JSON.parse(readFileSync(join(installedDir, 'hooks.json'), 'utf8'));
     assert.equal(hooksWithData['agy-max-ssh-boundary'].enabled, true);
     assert.deepEqual(JSON.parse(readFileSync(join(installedDir, 'mcp_config.json'), 'utf8')), { mcpServers: {} });
-    await make('1.4.2').uninstallModule('ssh-remote', { purgeData: true });
+    await make().uninstallModule('ssh-remote', { purgeData: true });
     assert.deepEqual(removed.ssh, ['host-1']);
     assert.equal(JSON.parse(readFileSync(join(installedDir, 'hooks.json'), 'utf8'))['agy-max-ssh-boundary'].enabled, false);
   } finally {

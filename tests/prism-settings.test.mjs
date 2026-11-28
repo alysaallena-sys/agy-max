@@ -270,7 +270,6 @@ test('new settings keys validate enums, booleans, prompt cap, and reject invalid
 
     // Valid booleans
     const booleanKeys = [
-      'marketplaceTranslate',
       'codeLigatures', 'sidebarCompact', 'sidebarNavFold', 'composerRestyle',
       'smoothCaret', 'streamInk', 'convAura', 'prismRim', 'homeRipple',
       'effortSlider', 'effortMemory', 'codeBlockFold', 'railHoverOutline',

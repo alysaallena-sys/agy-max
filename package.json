@@ -1,11 +1,11 @@
 {
   "name": "agy-max",
-  "version": "1.4.2",
+  "version": "1.4.2-fork.1",
   "private": true,
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/wangbingnan136/agy-max.git"
+    "url": "https://github.com/alysaallena-sys/agy-max.git"
   },
   "type": "module",
   "engines": {

@@ -1726,3 +1726,51 @@ test('mounts full Antigravity Max panel in right-sidebar plugin slot without inj
   assert.equal(mountedRoots[0].unmounted, true);
   assert.equal(slotAttrs.has('data-agy-max-aux-host'), false);
 });
+
+for (const withAccounts of [false, true]) {
+  test(`quota requests require an explicit action with accounts module installed=${withAccounts}`, async t => {
+    const p = page(true);
+    const settings = { enabled: true, multiAccount: false };
+    const methods = [];
+    const quotaCalls = [];
+    let panels, poll;
+    p.context.setInterval = (fn, ms) => { if (ms === 2000) poll = fn; return 1; };
+    p.context.__agyInitialSettings = settings;
+    p.context.__agyInstalledModules = withAccounts ? ['telemetry', 'accounts'] : ['telemetry'];
+    p.context.__agyPanels = env => { panels = env; };
+    p.context.__agyNativeAdapter.service = () => ({
+      retrieveUserQuotaSummary: async args => {
+        quotaCalls.push(args.forceRefresh);
+        return { response: { groups: [] } };
+      }
+    });
+    p.context.__agyPowertoolsHost = raw => {
+      const {id, method, payload} = JSON.parse(raw);
+      methods.push(method);
+      if (method === 'settings.set') Object.assign(settings, payload.settings);
+      const reply = method.startsWith('settings.') ? {...settings} : {ok:true};
+      queueMicrotask(() => p.context.__agyPowertoolsReceive(id, reply));
+    };
+    vm.runInContext(source, p.context);
+    t.after(() => p.context.__agyPowertools.dispose());
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(poll);
+    await poll();
+    await panels.loadDashboard(false);
+    await panels.loadDashboard(true);
+    assert.equal(methods.filter(method => method === 'dashboard').length, 2);
+    assert.deepEqual(quotaCalls, []);
+    await panels.refreshAccountQuotas();
+    assert.deepEqual(quotaCalls, [true]);
+    assert.ok(methods.includes('quota.observe'));
+    assert.ok(!methods.includes('accounts.refreshLocalQuotas'));
+    await poll();
+    await panels.loadDashboard(true);
+    assert.deepEqual(quotaCalls, [true]);
+    if(withAccounts){
+      await panels.change({multiAccount:true});
+      assert.ok(methods.includes('accounts.list'));
+      assert.deepEqual(quotaCalls, [true]);
+    }
+  });
+}

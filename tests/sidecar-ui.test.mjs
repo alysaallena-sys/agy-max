@@ -328,95 +328,39 @@ test('Sidecar serializes slow status polls and reports waiting, partial mounts, 
   assert.match(writtenText, /Frame tree failed/);
 });
 
-test('Sidecar Aux Pane inline script unlocks update controls on idle status and avoids leaking poll timer on terminal install response', async () => {
-  const html = renderAuxPaneHtml({ version: '1.1.0', language: 'en' });
-  const inlineScript = html.match(/<script>\s*([\s\S]*?)<\/script>/)?.[1];
-  assert.ok(inlineScript);
-
-  const elements = new Map();
-  const makeEl = id => {
-    const listeners = {};
-    const el = {
-      id,
-      hidden: true,
-      disabled: false,
-      textContent: '',
-      href: '',
-      dataset: {},
-      addEventListener(type, fn) { listeners[type] = fn; },
-      click() { return listeners.click?.(); }
-    };
-    elements.set(id, el);
-    return el;
-  };
-  for (const id of [
-    'dot', 'title', 'desc', 'mac-dock-hint', 'compat-box', 'primary-actions',
-    'relaunch-btn', 'copy-cmd-btn', 'copy-diag-btn', 'cmd-box', 'feedback',
-    'update-box', 'check-update-btn', 'install-update-btn', 'download-link',
-    'update-feedback', 'update-notes'
-  ]) makeEl(id);
-
-  let nextTimerId = 1;
-  const activeIntervals = new Map();
-  let installResponse = { status: 'preparing', version: '1.2.0' };
-  let updateStatusResponse = { status: 'idle' };
-
-  const sandbox = {
-    location: { search: '?token=t1' },
-    URLSearchParams,
-    document: {
-      documentElement: { lang: 'en' },
-      getElementById: id => elements.get(id)
-    },
-    navigator: { clipboard: { writeText: async () => {} } },
-    setInterval(fn, ms) {
-      const id = nextTimerId++;
-      activeIntervals.set(id, { fn, ms });
-      return id;
-    },
-    clearInterval(id) { activeIntervals.delete(id); },
-    setTimeout() { return 0; },
-    clearTimeout() {},
-    fetch: async url => {
-      if (url.startsWith('/api/status')) return { ok: true, json: async () => ({ healthy: true, enabled: true, language: 'en' }) };
-      if (url.startsWith('/api/update/check')) {
-        return { ok: true, json: async () => ({ status: 'available', version: '1.2.0', canInstall: true }) };
+test('Sidecar shows manual update instructions on compatibility errors and only requests local status', async () => {
+  for (const [language, instruction] of [
+    ['en', /manually install a package from this fork/],
+    ['zh-CN', /手动安装/],
+    ['zh-TW', /手動安裝/]
+  ]) {
+    const html = renderAuxPaneHtml({ version: '1.4.2', language });
+    assert.doesNotMatch(html, /id="(?:check-update-btn|install-update-btn|download-link)"/);
+    const script = html.match(/<script>\s*([\s\S]*?)<\/script>/)[1];
+    assert.doesNotMatch(script, /\/api\/update\//);
+    const elements = new Map([...html.matchAll(/\bid="([^"]+)"/g)]
+      .map(([, id]) => [id, { dataset: {}, addEventListener() {} }]));
+    const urls = [];
+    vm.runInNewContext(script, {
+      document: { documentElement: {}, getElementById: id => elements.get(id) },
+      location: { search: '?token=t1' },
+      URLSearchParams,
+      setTimeout() {},
+      async fetch(url) {
+        urls.push(url);
+        return { ok: true, json: async () => ({
+          enabled: true, healthy: false, language, portReachable: true,
+          compatibilityError: 'fixture: incompatible UI bindings', clientVersion: '2.35.2'
+        }) };
       }
-      if (url.startsWith('/api/update/install')) return { ok: true, json: async () => installResponse };
-      if (url.startsWith('/api/update/status')) return { ok: true, json: async () => updateStatusResponse };
-      return { ok: false, json: async () => ({}) };
-    }
-  };
-
-  vm.runInNewContext(inlineScript, sandbox);
-  const flush = () => new Promise(r => setImmediate(r));
-  await flush();
-
-  // Trigger update check so install button becomes available
-  elements.get('check-update-btn').click();
-  await flush();
-  assert.equal(elements.get('install-update-btn').hidden, false);
-  assert.equal(elements.get('install-update-btn').disabled, false);
-
-  // Case 1: install returns preparing -> starts 900ms poll timer -> idle status unlocks UI and clears timer
-  elements.get('install-update-btn').click();
-  await flush();
-  assert.equal(elements.get('install-update-btn').disabled, true);
-  assert.equal(elements.get('check-update-btn').disabled, true);
-  const pollEntries = [...activeIntervals.entries()].filter(([, v]) => v.ms === 900);
-  assert.equal(pollEntries.length, 1);
-
-  updateStatusResponse = { status: 'idle' };
-  await pollEntries[0][1].fn();
-  await flush();
-  assert.equal(elements.get('install-update-btn').disabled, false, 'idle status must re-enable install button');
-  assert.equal(elements.get('check-update-btn').disabled, false, 'idle status must re-enable check button');
-  assert.equal([...activeIntervals.values()].filter(v => v.ms === 900).length, 0, 'idle status must clear 900ms updatePollTimer');
-
-  // Case 2: install returns terminal completed status immediately -> must NOT start leaked 900ms poll timer
-  installResponse = { status: 'completed', version: '1.2.0' };
-  elements.get('install-update-btn').click();
-  await flush();
-  assert.equal(elements.get('install-update-btn').disabled, false);
-  assert.equal([...activeIntervals.values()].filter(v => v.ms === 900).length, 0, 'terminal install response must not start poll timer');
+    });
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(urls, ['/api/status?token=t1']);
+    assert.equal(elements.get('manual-update').hidden, false);
+    assert.match(elements.get('manual-update').textContent, instruction);
+    assert.equal(elements.get('dot').dataset.state, 'incompatible');
+    assert.equal(elements.get('compat-box').textContent, 'fixture: incompatible UI bindings');
+    assert.equal(elements.get('copy-diag-btn').hidden, false);
+    assert.equal(elements.get('relaunch-btn').hidden, true);
+  }
 });

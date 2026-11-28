@@ -3,9 +3,9 @@ import { resolve } from 'node:path';
 import { uninstallPlugin,parseLifecycleArgs,planLifecycle } from '../lib/lifecycle.mjs';
 try{
   const originalCwd=process.cwd(),args=parseLifecycleArgs(process.argv.slice(2),{uninstall:true});
-  if(args.help)console.log('Usage: uninstall [--home <directory>] [--keep-settings] [--skip-agy-fast] [--dry-run] [--json] [--help]');
+  if(args.help)console.log('Usage: uninstall [--home <directory>] [--keep-settings] [--dry-run] [--json] [--help]');
   else{
-    const options={home:args.home===undefined?undefined:resolve(originalCwd,args.home),purge:!args['keep-settings'],skipAgyFast:args['skip-agy-fast']};
+    const options={home:args.home===undefined?undefined:resolve(originalCwd,args.home),purge:!args['keep-settings']};
     let result;
     if(args['dry-run'])result=planLifecycle({...options,uninstall:true});
     else{process.chdir(tmpdir());result=await uninstallPlugin(options);}
