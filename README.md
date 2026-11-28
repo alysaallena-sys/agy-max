@@ -1,11 +1,13 @@
 # Antigravity Max — community fork
 
-This fork maintains a privacy-focused variant of the Antigravity workbench. The first candidate, **1.4.2-fork.1**, starts from upstream v1.4.2. It retains the native workbench, local usage dashboard, file tree, Git status, chat tools and bundled interface dictionaries.
+This fork maintains a privacy-focused variant of the Antigravity workbench. Version **1.4.2-fork.2** builds on upstream v1.4.2. It retains the native workbench, local usage dashboard, file tree, Git status, chat tools and bundled interface dictionaries.
 
 ## Changes in this candidate
 
+- The installer supports staging the plugin with its host registration disabled.
 - Marketplace descriptions stay in their original language. The built-in dictionaries translate interface labels locally. Old settings cannot turn on the external translation service.
 - The fork omits the bundled agy-fast accelerator from the installable package, including its session-start workspace snapshot. An independently installed accelerator has its own settings and lifecycle.
+- Automatic chat previews use embedded raster bytes. Account avatars use an embedded image or show initials.
 - Inline image chips remain available in the workbench. The sender passes through the attachments the user selects and removes the legacy hidden image index from outgoing messages.
 - The usage dashboard reads local records. An explicit quota action requests fresh account data from the host.
 - The module manager uses the module archives in the reviewed distribution. The workbench and its side panel use manual updates. The installer leaves legacy agy-powertools settings and accounts in place.

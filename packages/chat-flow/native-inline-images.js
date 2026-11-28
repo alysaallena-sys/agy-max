@@ -591,8 +591,7 @@
 
   // --- Base64 thumbnail / full-image URL cache ---
 
-  const thumbUrlCache = new WeakMap();
-  const fullUrlCache = new WeakMap();
+  const rasterUrlCache = new WeakMap();
 
   function bytesToBase64(bytes) {
     if (!bytes) return '';
@@ -612,56 +611,35 @@
     return typeof btoa === 'function' ? btoa(binary) : Buffer.from(arr).toString('base64');
   }
 
-  function mediaThumbSrc(media, resolveUrl) {
-    if (!media || typeof media !== 'object') return '';
-    if (media.thumbnail?.length) {
-      let cached = thumbUrlCache.get(media);
-      if (!cached) {
-        const b64 = bytesToBase64(media.thumbnail);
-        if (b64) {
-          cached = `data:image/png;base64,${b64}`;
-          thumbUrlCache.set(media, cached);
-        }
-      }
-      if (cached) return cached;
-    }
-    if (media.payload?.case === 'inlineData' && media.payload.value?.length) {
-      let cached = fullUrlCache.get(media);
-      if (!cached) {
-        const b64 = bytesToBase64(media.payload.value);
-        if (b64) {
-          cached = `data:${media.mimeType || 'image/png'};base64,${b64}`;
-          fullUrlCache.set(media, cached);
-        }
-      }
-      if (cached) return cached;
-    }
-    if (media.uri && typeof resolveUrl === 'function') {
-      try { return resolveUrl(media.uri) || ''; } catch {}
-    }
-    return '';
+  // Build preview URLs only from raster bytes already present in the message.
+  function embeddedRasterUrl(bytes) {
+    if (!ArrayBuffer.isView(bytes) || !bytes.byteLength) return '';
+    const cached = rasterUrlCache.get(bytes);
+    if (cached) return cached;
+    const data = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const tag = offset => String.fromCharCode(...data.subarray(offset, offset + 4));
+    let mime;
+    if ([137, 80, 78, 71, 13, 10, 26, 10].every((byte, i) => data[i] === byte)) mime = 'image/png';
+    else if (data[0] === 255 && data[1] === 216 && data[2] === 255) mime = 'image/jpeg';
+    else if (tag(0) === 'GIF8' && (data[4] === 55 || data[4] === 57) && data[5] === 97) mime = 'image/gif';
+    else if (tag(0) === 'RIFF' && tag(8) === 'WEBP') mime = 'image/webp';
+    else if (tag(4) === 'ftyp' && ['avif', 'avis'].includes(tag(8))) mime = 'image/avif';
+    else return '';
+    const url = `data:${mime};base64,${bytesToBase64(data)}`;
+    rasterUrlCache.set(bytes, url);
+    return url;
   }
 
-  function mediaFullSrc(media, resolveUrl) {
-    if (!media || typeof media !== 'object') return '';
-    if (media.payload?.case === 'inlineData' && media.payload.value?.length) {
-      let cached = fullUrlCache.get(media);
-      if (!cached) {
-        const b64 = bytesToBase64(media.payload.value);
-        if (b64) {
-          cached = `data:${media.mimeType || 'image/png'};base64,${b64}`;
-          fullUrlCache.set(media, cached);
-        }
-      }
-      if (cached) return cached;
-    }
-    if (media.uri && typeof resolveUrl === 'function') {
-      try {
-        const url = resolveUrl(media.uri);
-        if (url) return url;
-      } catch {}
-    }
-    return mediaThumbSrc(media, resolveUrl);
+  function inlineRasterUrl(media) {
+    return media?.payload?.case === 'inlineData' ? embeddedRasterUrl(media.payload.value) : '';
+  }
+
+  function mediaThumbSrc(media) {
+    return embeddedRasterUrl(media?.thumbnail) || inlineRasterUrl(media);
+  }
+
+  function mediaFullSrc(media) {
+    return inlineRasterUrl(media) || embeddedRasterUrl(media?.thumbnail);
   }
 
   // --- Per-composer pool registry ---
@@ -1043,11 +1021,11 @@
     return R?.createContext ? R.createContext(null) : null;
   })();
 
-  function FallbackLightbox({ gallery, activeIndex, onChangeIndex, onClose, resolveUrl, lang }) {
+  function InlineLightbox({ gallery, activeIndex, onChangeIndex, onClose, lang }) {
     const R = getReact();
     const h = R.createElement;
     const entry = gallery[activeIndex];
-    const src = entry ? mediaFullSrc(entry.media, resolveUrl) : '';
+    const src = entry ? mediaFullSrc(entry.media) : '';
     const title = entry ? formatChipLabel(entry.number, lang) : '';
     const cleanName = entry ? stripImagePrefix(entry.media?.description || '') : '';
 
@@ -1108,47 +1086,14 @@
     return typeof portal === 'function' && document?.body ? portal(overlay, document.body) : overlay;
   }
 
-  function InlineLightbox({ gallery, activeIndex, onChangeIndex, onClose, resolveUrl, cascadeId, lang }) {
-    const R = getReact();
-    if (!R || activeIndex < 0 || !Array.isArray(gallery) || activeIndex >= gallery.length) return null;
-    const entry = gallery[activeIndex];
-    if (!entry?.media) return null;
-    const NativeLightbox = getBindings().mediaLightbox;
-    const fullSrc = mediaFullSrc(entry.media, resolveUrl);
-    const caption = formatChipLabel(entry.number, lang);
-    const cleanName = stripImagePrefix(entry.media.description || '');
-
-    if (typeof NativeLightbox === 'function') {
-      return R.createElement(NativeLightbox, {
-        media: entry.media,
-        isOpen: true,
-        onClose,
-        src: fullSrc || undefined,
-        originalFilePath: cleanName || entry.media.uri || caption,
-        conversationId: cascadeId || undefined,
-        caption,
-        itemKey: `agy-img-${entry.number}`,
-        onPrevious: gallery.length > 1 ? () => onChangeIndex((activeIndex - 1 + gallery.length) % gallery.length) : undefined,
-        onNext: gallery.length > 1 ? () => onChangeIndex((activeIndex + 1) % gallery.length) : undefined
-      });
-    }
-    return R.createElement(FallbackLightbox, { gallery, activeIndex, onChangeIndex, onClose, resolveUrl, lang });
-  }
-
-  function InlineImageChip({ number, media, resolveUrl, cascadeId, onOpen, lang }) {
+  function InlineImageChip({ number, media, onOpen, lang }) {
     const R = getReact();
     const h = R.createElement;
     const chipRef = R.useRef(null);
     const [hoverRect, setHoverRect] = R.useState(null);
 
-    const directThumb = mediaThumbSrc(media, resolveUrl);
-    const readMediaHook = getBindings().readMediaHook;
-    const needReadUri = !directThumb && media?.uri ? media.uri : undefined;
-    const readRes = typeof readMediaHook === 'function'
-      ? readMediaHook(needReadUri, undefined, media?.mimeType, cascadeId || undefined)
-      : null;
-    const thumbSrc = directThumb || readRes?.blobUrl || '';
-    const previewSrc = mediaFullSrc(media, resolveUrl) || thumbSrc;
+    const thumbSrc = mediaThumbSrc(media);
+    const previewSrc = mediaFullSrc(media);
     const label = formatChipLabel(number, lang);
     const cleanName = stripImagePrefix(media?.description || '');
 
@@ -1263,12 +1208,6 @@
     const setSelectedMedia = props?.setSelectedMedia;
     const canInline = enabled && !disposed && (typeof getGy() === 'function' || typeof getIJ() === 'function') && !recordRef.current?.fallbackNative;
 
-    const stepHandlerHook = getBindings().stepHandlerHook;
-    let stepHandler = null;
-    if (typeof stepHandlerHook === 'function') {
-      try { stepHandler = stepHandlerHook()?.stepHandler || null; } catch {}
-    }
-    const resolveUrl = stepHandler?.resolveArtifactUrl;
 
     R.useEffect(() => {
       if (!enabled || disposed) return;
@@ -1414,8 +1353,6 @@
         activeIndex: lightboxIdx,
         onChangeIndex: setLightboxIdx,
         onClose: () => setLightboxIdx(-1),
-        resolveUrl,
-        cascadeId: recordRef.current?.cascadeId || '',
         lang: language
       })
     );
@@ -1427,15 +1364,8 @@
     R.useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
     const [lightboxIdx, setLightboxIdx] = R.useState(-1);
 
-    const stepHandlerHook = getBindings().stepHandlerHook;
-    let stepHandler = null;
-    if (typeof stepHandlerHook === 'function') {
-      try { stepHandler = stepHandlerHook()?.stepHandler || null; } catch {}
-    }
-    const resolveUrl = stepHandler?.resolveArtifactUrl;
     const active = enabled && !disposed;
     const step = props?.step;
-    const cascadeId = props?.cascadeId || '';
 
     const matched = R.useMemo(
       () => active ? matchStepImages(step?.items, step?.media) : { byNumber: new Map(), matchedMediaSet: new Set(), orderedGallery: [] },
@@ -1450,14 +1380,12 @@
     const ctxValue = R.useMemo(() => {
       if (!active || !matched.byNumber.size) return null;
       return {
-        cascadeId,
         byNumber: matched.byNumber,
         matchedMediaSet: matched.matchedMediaSet,
         orderedGallery: matched.orderedGallery,
-        openLightbox,
-        resolveUrl
+        openLightbox
       };
-    }, [active, cascadeId, matched, openLightbox, resolveUrl]);
+    }, [active, matched, openLightbox]);
 
     if (!InlineMsgCtx) return h(Original, props);
     return h(InlineMsgCtx.Provider, { value: ctxValue },
@@ -1467,8 +1395,6 @@
         activeIndex: lightboxIdx,
         onChangeIndex: setLightboxIdx,
         onClose: () => setLightboxIdx(-1),
-        resolveUrl,
-        cascadeId,
         lang: language
       })
     );
@@ -1515,8 +1441,6 @@
       return h(InlineImageChip, {
         number: num,
         media: entry.media,
-        resolveUrl: msgCtx.resolveUrl,
-        cascadeId: msgCtx.cascadeId,
         onOpen: msgCtx.openLightbox,
         lang: language
       });
@@ -1526,16 +1450,9 @@
     const scopeTag = String(dc?.description || '');
     const rec = findComposerRecordForChip(scopeTag, '');
     const media = rec?.pool?.get(num) || null;
-    const stepHandlerHook = getBindings().stepHandlerHook;
-    let resolveUrl;
-    if (typeof stepHandlerHook === 'function') {
-      try { resolveUrl = stepHandlerHook()?.stepHandler?.resolveArtifactUrl; } catch {}
-    }
     return h(InlineImageChip, {
       number: num,
       media,
-      resolveUrl,
-      cascadeId: rec?.cascadeId || '',
       onOpen: n => rec?.openLightbox?.(n),
       lang: language
     });

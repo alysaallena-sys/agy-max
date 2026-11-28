@@ -8,16 +8,17 @@ const [major,minor]=process.versions.node.split('.').map(Number);
 try{
   if(major<22||major===22&&minor<13)throw Error('需要 Node.js 22.13 或更高版本');
   const args=parseLifecycleArgs(process.argv.slice(2));
-  if(args.help)console.log('Usage: install [--home <directory>] [--dry-run] [--json] [--help]');
+  if(args.help)console.log('Usage: install [--home <directory>] [--disabled] [--dry-run] [--json] [--help]');
   else{
-    const options={source:resolve(dirname(fileURLToPath(import.meta.url)),'..'),home:args.home};
+    const options={source:resolve(dirname(fileURLToPath(import.meta.url)),'..'),home:args.home,disabled:args.disabled===true};
     const result=args['dry-run']?planLifecycle(options):await installPlugin(options);
     if(args.json)console.log(JSON.stringify(result));
     else if(result.dryRun)console.log(JSON.stringify(result,null,2));
     else{
     console.log(`已安装 Antigravity Max ${result.version}`);
-    console.log('请重新打开 Antigravity，安装过程中没有关闭客户端。');
-    if(process.platform==='darwin'&&result.macLauncherApp){
+    if(!result.enabled)console.log('插件已安装，当前处于停用状态。');
+    else console.log('请重新打开 Antigravity，安装过程中没有关闭客户端。');
+    if(result.enabled&&process.platform==='darwin'&&result.macLauncherApp){
       console.log(`macOS 提示：已生成启动器 ${result.macLauncherApp}${result.macLauncherIconConfigured?'（已自动配置原版图标）':''}。`);
       console.log('建议将其拖入 Dock 栏替换原 Antigravity 图标，以后直接从 Dock 启动即可自动启用插件。');
     }

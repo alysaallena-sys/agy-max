@@ -31,6 +31,26 @@ test('install replaces obsolete files, preserves settings and other plugins, and
   }finally{s.clean();}
 });
 
+test('disabled installation keeps the plugin inactive throughout fresh installation and upgrade', async () => {
+  const s = sandbox();
+  const registration = () => JSON.parse(readFileSync(s.paths.config)).plugins['agy-max']?.enabled;
+  try {
+    assert.equal(parseLifecycleArgs(['--disabled']).disabled, true);
+    assert.equal(planLifecycle({ source: resolve('.'), home: s.home, disabled: true }).enabled, false);
+    for (const bundle of [older, original]) {
+      const result = await installPlugin({
+        bundle, home: s.home, disabled: true,
+        stop: async () => assert.equal(registration(), false),
+        verify: () => assert.fail('Inactive installs must not invoke a runtime verifier')
+      });
+      assert.equal(result.enabled, false);
+      assert.equal(result.restartRequired, false);
+      assert.equal(registration(), false);
+      assert.equal(JSON.parse(readFileSync(join(s.paths.installed, 'plugin.json'))).version, bundle.version);
+    }
+  } finally { s.clean(); }
+});
+
 test('startup failure restores old plugin and original registration without changing chat data',async()=>{
   const s=sandbox();try{
     await installPlugin({bundle:older,home:s.home,stop});mkdirSync(join(s.paths.brain,'chat'),{recursive:true});writeFileSync(join(s.paths.brain,'chat','history.db'),'original chat');

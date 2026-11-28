@@ -1,7 +1,7 @@
 {
   "name": "agy-max",
   "displayName": "Antigravity Max (community fork)",
-  "version": "1.4.2-fork.1",
+  "version": "1.4.2-fork.2",
   "description": "Antigravity workbench with bundled UI dictionaries, local module installation, and manual updates.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

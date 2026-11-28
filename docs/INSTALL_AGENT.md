@@ -10,6 +10,8 @@ node scripts/install.mjs --home "$TEST_PROFILE" --json
 node scripts/uninstall.mjs --home "$TEST_PROFILE" --keep-settings --json
 ```
 
+Pass `--disabled` to install the files with the plugin registration disabled for later activation.
+
 Set `TEST_PROFILE` to the isolated home before running these commands. The installer writes the existing `agy-max` plugin ID and can replace an installation with that ID. Use a separate operating-system boundary for a live host session. The installer's `--home` option alone only directs installer paths.
 
 Check the installed package receipt, the registered plugin version and the bundled module receipts. Keep real conversation databases, accounts and keychains outside the test environment.

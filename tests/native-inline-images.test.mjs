@@ -565,9 +565,8 @@ test('composer bridge never hides images when chip insertion fails, and hides on
   assert.deepEqual(Array.from(ctxOk.__agyInlineImages.extractLexicalInlineImageNumbers(editorDoc).ordered), [1]);
 });
 
-test('sent message pipeline filters duplicate images, renders inline chips, and opens native lightbox on click with gallery navigation', () => {
+test('history cards, hover previews and gallery render embedded images without resolving external media', t => {
   // Minimal synchronous React runtime to exercise hooked eXc / bXc / WWc / KL / DJ end-to-end
-  let currentCtx = null;
   let stateSlots = [];
   let hookIdx = 0;
   let rerender = null;
@@ -607,6 +606,9 @@ test('sent message pipeline filters duplicate images, renders inline chips, and 
     if (Array.isArray(node)) return node.map(renderTree);
     if (typeof node.type === 'function') return renderTree(node.type(node.props || {}));
     if (node.type === miniReact.Fragment) return renderTree(node.props?.children);
+    if (node.props?.ref) node.props.ref.current = {
+      getBoundingClientRect: () => ({ width: 20, height: 20, top: 80, bottom: 100, left: 50 })
+    };
     return { ...node, props: { ...(node.props || {}), children: renderTree(node.props?.children) } };
   }
   function findNodes(tree, pred, out = []) {
@@ -618,7 +620,9 @@ test('sent message pipeline filters duplicate images, renders inline chips, and 
   }
 
   let bXcReceived = null;
-  let lightboxProps = null;
+  const resolveUrl = t.mock.fn(() => 'https://third-party.example/preview.png');
+  const fetch = t.mock.fn(() => assert.fail('unexpected network request'));
+  const readMediaHook = t.mock.fn(() => ({ blobUrl: 'https://third-party.example/preview.png' }));
   const origBxc = ({ media }) => { bXcReceived = media; return miniReact.createElement('div', { 'data-testid': 'native-media-list' }); };
   const origKL = ({ item }) => miniReact.createElement('span', { 'data-testid': 'native-kl' }, item?.scopeItem?.case || '');
   const origWwc = ({ items }) => miniReact.createElement('div', { 'data-testid': 'wwc' },
@@ -630,14 +634,16 @@ test('sent message pipeline filters duplicate images, renders inline chips, and 
     miniReact.createElement(ctx.symBxc, { media: step.media }),
     miniReact.createElement(ctx.symWwc, { items: step.items })
   );
-  const fakeDJ = props => { lightboxProps = props; return miniReact.createElement('div', { 'data-testid': 'native-dj-lightbox' }); };
+  const fakeDJ = t.mock.fn(() => assert.fail('unsafe native lightbox fallback'));
 
   const ctx = createHarness({
     React: miniReact,
     B: miniReact,
+    fetch,
     __agyNativeBindings: {
+      readMediaHook,
       mediaLightbox: fakeDJ,
-      stepHandlerHook: () => ({ stepHandler: { resolveArtifactUrl: uri => `https://local/${uri}` } }),
+      stepHandlerHook: () => ({ stepHandler: { resolveArtifactUrl: resolveUrl } }),
       names: {
         userStep: 'symExc',
         userMediaList: 'symBxc',
@@ -655,8 +661,11 @@ test('sent message pipeline filters duplicate images, renders inline chips, and 
   ctx.__agyNativeAdapter.setInlineImages(true);
   ctx.__agyNativeAdapter.setInlineImagesLanguage('zh-CN');
 
-  const img1 = { mimeType: 'image/png', description: '[Image #1] a.png', uri: 'media_1.png' };
-  const img2 = { mimeType: 'image/png', description: '[Image #2] b.png', uri: 'media_2.png' };
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+x9XkAAAAASUVORK5CYII=', 'base64');
+  const expectedSrc = 'data:image/png;base64,' + png.toString('base64');
+  const img1 = { mimeType: 'image/png', description: '[Image #1] a.png',
+    payload: { case: 'inlineData', value: png } };
+  const img2 = { mimeType: 'image/png', description: '[Image #2] b.png', uri: 'https://third-party.example/preview.png' };
   const pdf = { mimeType: 'application/pdf', description: 'guide.pdf', uri: 'guide.pdf' };
   const step = {
     items: [{ chunk: { case: 'text', value: '[Image #1] 对比 [Image #2]' } }],
@@ -667,7 +676,6 @@ test('sent message pipeline filters duplicate images, renders inline chips, and 
   const runRender = () => {
     hookIdx = 0;
     bXcReceived = null;
-    lightboxProps = null;
     tree = renderTree(miniReact.createElement(ctx.symExc, { cascadeId: 'c-ui', step }));
   };
   rerender = runRender;
@@ -691,24 +699,42 @@ test('sent message pipeline filters duplicate images, renders inline chips, and 
   chips[0].props.onMouseDown({ button: 0, preventDefault() { leftPrevented = true; }, stopPropagation() { leftStopped = true; } });
   assert.deepEqual({ leftPrevented, leftStopped }, { leftPrevented: true, leftStopped: true });
 
-  // Clicking chip 2 opens native DJ lightbox on Image 2 with prev/next gallery callbacks
-  chips[1].props.onClick({ preventDefault() {}, stopPropagation() {} });
-  assert.ok(lightboxProps);
-  assert.equal(lightboxProps.isOpen, true);
-  assert.equal(lightboxProps.media, img2);
-  assert.equal(lightboxProps.caption, '图片 2');
-  assert.equal(lightboxProps.src, 'https://local/media_2.png');
-  assert.equal(typeof lightboxProps.onPrevious, 'function');
-  assert.equal(typeof lightboxProps.onNext, 'function');
+  const imageUrls = node => findNodes(node, n => n.type === 'img').map(n => n.props.src);
+  const click = node => node.props.onClick({ preventDefault() {}, stopPropagation() {} });
+  assert.deepEqual(imageUrls(tree), [expectedSrc]);
 
-  // Navigating previous switches to Image 1
-  lightboxProps.onPrevious();
-  assert.equal(lightboxProps.media, img1);
-  assert.equal(lightboxProps.caption, '图片 1');
+  chips[1].props.onMouseEnter();
+  assert.equal(findNodes(tree, n => n.props?.['data-testid'] === 'agy-inline-image-hover').length, 0);
+  chips[0].props.onMouseEnter();
+  const hover = findNodes(tree, n => n.props?.['data-testid'] === 'agy-inline-image-hover')[0];
+  assert.deepEqual(imageUrls(hover), [expectedSrc]);
+  chips[0].props.onMouseLeave();
 
-  // Closing hides lightbox
-  lightboxProps.onClose();
-  assert.equal(lightboxProps, null);
+  click(chips[1]);
+  const lightbox = () => findNodes(tree, n => n.props?.role === 'dialog')[0];
+  assert.equal(lightbox().props['aria-label'], '图片 2');
+  assert.deepEqual(imageUrls(lightbox()), []);
+  click(findNodes(lightbox(), n => n.props?.children === '←')[0]);
+  assert.equal(lightbox().props['aria-label'], '图片 1');
+  assert.deepEqual(imageUrls(lightbox()), [expectedSrc]);
+  click(findNodes(lightbox(), n => n.props?.['aria-label'] === 'Close')[0]);
+  assert.equal(lightbox(), undefined);
+  for (const mock of [fetch, resolveUrl, readMediaHook, fakeDJ]) assert.equal(mock.mock.callCount(), 0);
+});
+
+test('preview source accepts embedded raster signatures and rejects unverifiable URIs and SVG bytes', () => {
+  const { mediaThumbSrc, mediaFullSrc } = createHarness().__agyInlineImages;
+  for (const source of [mediaThumbSrc, mediaFullSrc]) {
+    for (const uri of ['https://third-party.example/a', '//third-party.example/a', 'http://localhost:12345/redirect',
+      'blob:https://third-party.example/id', 'data:image/svg+xml,<svg/>']) {
+      assert.equal(source({ uri }), '');
+    }
+    const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"/>');
+    assert.equal(source({ mimeType: 'image/png', thumbnail: svg, payload: { case: 'inlineData', value: svg } }), '');
+    const gif = Buffer.from('R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==', 'base64');
+    assert.equal(source({ mimeType: 'image/jpeg', uri: 'https://third-party.example/a', thumbnail: gif }),
+      'data:image/gif;base64,' + gif.toString('base64'));
+  }
 });
 
 test('multi-image paste on a new chat preserves native attachments when the composer clears before send', async () => {

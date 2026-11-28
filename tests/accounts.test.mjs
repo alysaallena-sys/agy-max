@@ -270,6 +270,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     React,
     Intl,
     URL,
+    atob,
     window: { addEventListener() {}, removeEventListener() {} },
     document: { createElement: () => ({ dataset: {}, remove() {} }), head: { append() {} } },
     setInterval: () => 1,
@@ -303,7 +304,7 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
     accounts: () => accountsData,
     account: () => hooks.account ?? null,
     accountFetchedAt: () => hooks.accountFetchedAt ?? null,
-    capabilities: () => ({ plan: 'Google AI Ultra', planId: 'g1-ultra-tier', email: 'alice@example.com', name: 'Alice Chen' }),
+    capabilities: () => ({ plan: 'Google AI Ultra', planId: 'g1-ultra-tier', email: 'alice@example.com', name: 'Alice Chen', avatarUrl: hooks.liveAvatarUrl }),
     estimates: () => hooks.estimates ?? [],
     subscribe: () => () => {},
     revision: () => 0,
@@ -357,6 +358,36 @@ function createPanelHarness(accountsData, opts = {}, hooks = {}) {
   };
 }
 
+const embeddedPng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/PKkAAAAASUVORK5CYII=';
+
+test('account panels show initials for remote or unsupported avatar sources', () => {
+  const urls = [
+    'https://images.example.test/avatar.png',
+    '//images.example.test/avatar.png',
+    'blob:https://images.example.test/avatar',
+    'data:image/svg+xml;base64,PHN2Zy8+',
+    'data:image/png;base64,PHN2Zy8+'
+  ];
+  const assertInitials = (ui, view) => {
+    assert.equal(ui.findAll(view, node => node.type === 'img').length, 0);
+    const avatars = ui.findAll(view, node => node.props?.className === 'pt-acct-avatar');
+    assert.ok(avatars.length);
+    assert.ok(avatars.every(avatar => ui.collectText(avatar) === 'A'));
+  };
+  for (const avatarUrl of urls) {
+    const accounts = { activeId: 'acct-1', accounts: [{ id: 'acct-1', name: 'Alice', email: 'alice@example.test', groups: [], avatarUrl }] };
+    for (const accountViewMode of ['card', 'list']) {
+      const ui = createPanelHarness(accounts, { accountViewMode });
+      assertInitials(ui, ui.renderQuotas());
+      assertInitials(ui, ui.renderSwitcher());
+    }
+    const live = createPanelHarness(null, {}, { liveAvatarUrl: avatarUrl });
+    assertInitials(live, live.renderSwitcher());
+  }
+  const live = createPanelHarness(null, {}, { liveAvatarUrl: embeddedPng });
+  assert.equal(live.findAll(live.renderSwitcher(), node => node.type === 'img')[0]?.props.src, embeddedPng);
+});
+
 test('AccountSwitcher, Quotas, and Settings implement master switch risk warning, Argon group, integrated native settings, and refresh controls', () => {
   const now = Date.now();
   const realAccounts = [
@@ -365,7 +396,7 @@ test('AccountSwitcher, Quotas, and Settings implement master switch risk warning
       email: 'alice@example.com',
       name: 'Alice Chen',
       alias: '主力号',
-      avatarUrl: 'data:image/jpeg;base64,AAAA',
+      avatarUrl: embeddedPng,
       tier: { id: 'g1-ultra-tier', name: 'Google AI Ultra' },
       disabled: false,
       hasCredential: true,
@@ -451,7 +482,7 @@ test('AccountSwitcher, Quotas, and Settings implement master switch risk warning
   assert.ok(trigger);
   const triggerImgs = listUi.findAll(trigger, n => n.type === 'img');
   assert.equal(triggerImgs.length, 1);
-  assert.equal(triggerImgs[0].props.src, 'data:image/jpeg;base64,AAAA');
+  assert.equal(triggerImgs[0].props.src, embeddedPng);
   const triggerText = listUi.collectText(trigger);
   assert.ok(triggerText.includes('Alice Chen'));
   assert.ok(triggerText.includes('主力号'));

@@ -26,7 +26,7 @@ body:
     id: plugin_version
     attributes:
       label: Fork version or commit
-      placeholder: 1.4.2-fork.1
+      placeholder: 1.4.2-fork.2
     validations:
       required: true
 
